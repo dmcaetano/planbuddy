@@ -105,7 +105,7 @@ app.onError((err, c) => {
 });
 
 // Phase 5: the two setInterval sweeps index.ts (Node/Render) ran at boot
-// become Cron Triggers ("*/5 * * * *" and "0 */6 * * *" in wrangler.jsonc).
+// become Cron Triggers ("0 * * * *" and "0 */6 * * *" in wrangler.jsonc).
 // Both sweeps are pure DB operations (age-based UPDATE/DELETE), so they are
 // identical regardless of which backend executed the original job/session —
 // no Workflow-specific "re-create the instance" step is needed: a job stuck
@@ -115,7 +115,7 @@ app.onError((err, c) => {
 // complete/fail step harmlessly once it notices the row is no longer
 // 'running' — see completeJob's guard) or already gone.
 async function scheduled(event: { cron: string }): Promise<void> {
-  if (event.cron === "*/5 * * * *") {
+  if (event.cron === "0 * * * *") {
     const count = await sweepInterruptedJobs();
     logger.info("Cron: interrupted-job sweep", { sweptCount: count });
     const rateLimitRows = await sweepRateLimitWindows();

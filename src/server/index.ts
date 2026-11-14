@@ -38,7 +38,7 @@ async function main() {
   sweepInterruptedJobs().catch((err) => logger.warn("Initial plan generation job sweep failed", { error: String(err) }));
   setInterval(() => {
     sweepInterruptedJobs().catch((err) => logger.warn("Plan generation job sweep failed", { error: String(err) }));
-  }, 5 * 60 * 1000).unref();
+  }, 60 * 60 * 1000).unref();
 }
 
 main().catch((err) => {

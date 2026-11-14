@@ -276,6 +276,10 @@ export async function enqueueJobRow(params: {
   // plan_generation_jobs(user_id) WHERE status IN ('queued','running') is
   // the real enforcement, and the catch below folds the loser of the race
   // onto the winner's job instead of erroring.
+  // Opportunistic sweep: the DB is already awake for this request, so failing
+  // out orphaned jobs here costs nothing. It replaces the 5-minute cron that
+  // kept Neon compute awake 24/7 (quota alert, 2026-11-14).
+  await sweepInterruptedJobs().catch(() => 0);
   const active = await findActiveJobForUser(params.userId);
   if (active) return { jobId: active.id, existing: true };
 
