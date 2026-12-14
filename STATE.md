@@ -105,6 +105,7 @@ from real reactions.
 Hand the live app to alpha testers; collect feedback on recommendation quality, quiz usefulness, and circle selection before venue/calendar/booking integrations.
 
 ## Decisions made
+- 2026-12-14 (v1.12.4): conversation continuity (P16). Chat and plan-dock calls carry the last 6 turns from the DB, the prompt holds the resolve-follow-ups rule, hub retrieval uses a standalone query, follow-up test added. No rolling summary (40-message session cap).
 
 - 2026-10-11 — Plan-chat's "Edit this plan with Buddy" composer, the one route module skipped during the initial cutover, was ported the same day after being reported as a live regression (browsers now redirect to the Worker, where it 404'd). All route modules are ported as of this line.
 - 2026-10-11 — Live hosting moved from Render (Node/Express) to a Cloudflare Worker (Workers Free) per Diogo's explicit one-time-port decision; Render stays up solely as a 302 redirector for browser navigations and a direct `/api/*` fallback, never suspended. Plan generation runs as a Cloudflare Workflow rather than an in-process detached job. `/api/plan-specs/:id/chat(-action)` (plan-editing composer) is the one route module not yet ported — tracked as the next concrete action below.

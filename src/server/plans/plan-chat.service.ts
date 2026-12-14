@@ -18,6 +18,7 @@ import { insertPlan } from "./plans.repo.js";
 import { buildPublicSnapshot, createPlanShare } from "../shares/repo.js";
 import { createFriendInvite, planningParticipantIdsAreAuthorized } from "../friends/repo.js";
 import { answerAsApp, type AppActionResult } from "../chat/appAssistant.js";
+import { recentTurns } from "../chat/continuity.js";
 import { enqueueGenerationJob, enqueueJobRow, getActiveJobForUser } from "./jobs.js";
 
 function candidateSources(candidate: Candidate) {
@@ -109,8 +110,10 @@ export async function postPlanChatAction(
   const currentSpec = await getPlanSpec(userId, candidate.planSpecId);
   if (!currentSpec) throw new HttpError(404, "Not found");
 
+  // Earlier turns of this plan thread, read before the new message is stored (P16).
+  const history = recentTurns(await listPlanChatMessages(userId, threadSpec.id));
   const userMessage = await addPlanChatMessage(userId, threadSpec.id, candidate.id, "user", body.message);
-  const interpreted = await planActionInterpret(body.message, candidate);
+  const interpreted = await planActionInterpret(body.message, candidate, history);
   const action = interpreted.response;
   let reply = action.reply;
   const revision = null;
@@ -125,7 +128,7 @@ export async function postPlanChatAction(
   const activeJob = await getActiveJobForUser(userId);
 
   if (action.action === "app") {
-    const answered = await answerAsApp(userId, body.message, userMessage.id);
+    const answered = await answerAsApp(userId, body.message, userMessage.id, history);
     reply = answered.reply;
     appResult = answered.result;
   } else if (action.action === "react" && action.reaction) {

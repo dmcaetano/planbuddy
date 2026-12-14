@@ -19,6 +19,7 @@ import { nameKey, parseRelationshipIntent } from "./relationshipIntent.js";
 import { parseTimeOffIntent } from "./timeOffIntent.js";
 import { formatRange } from "../timeoff/nudge.js";
 import type { TimeOffProposal } from "../../shared/momentTypes.js";
+import { recentTurns, standaloneQuery } from "./continuity.js";
 import { applyAppActions, buildAppSnapshot, composeAssistantReply } from "./appAssistant.js";
 
 export type { TimeOffProposal };
@@ -108,6 +109,8 @@ export async function postChatMessage(userId: string, sessionId: string, content
     throw new HttpError(400, "This chat session has ended. Start a new one.");
   }
 
+  // Earlier turns of this session, read from the DB BEFORE the new message is stored (P16: every call sees the conversation).
+  const history = recentTurns(await listMessages(session.id));
   const userMessage = await addMessage(session.id, "user", content);
 
   // "<Name> is my <relationship>": propose only; nothing is written until the confirm endpoint is called.
@@ -161,7 +164,9 @@ export async function postChatMessage(userId: string, sessionId: string, content
     message: content,
     seed: userMessage.id,
     snapshot,
-    otherBuddies: (await otherBuddiesBlock(userId, content)) || undefined,
+    // Retrieval uses the standalone question (a short follow-up is anchored to the previous user turn), never the raw follow-up.
+    otherBuddies: (await otherBuddiesBlock(userId, standaloneQuery(content, history))) || undefined,
+    history,
   });
   const appResult = await applyAppActions(userId, response.actions, content);
   const assistantMessage = await addMessage(

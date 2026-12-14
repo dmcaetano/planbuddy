@@ -27,6 +27,7 @@ import {
   buildPlanActionUserPrompt,
 } from "./prompts.js";
 import { chatRespondDemo, feedbackExtractDemo, generateCandidatesDemo, generateQuickFallback, type ChatContext, type GenerateContext } from "./demoAi.js";
+import type { ChatTurn } from "../chat/continuity.js";
 import type { Candidate } from "../../shared/types.js";
 import type { ProgressReporter } from "../plans/engine/stages.js";
 
@@ -253,7 +254,7 @@ export async function chatRespond(ctx: ChatContext): Promise<{ mode: AiMode; res
   try {
     const response = await callAiJson(
       buildChatSystemPrompt(),
-      buildChatUserPrompt(ctx.message, ctx.snapshot, ctx.otherBuddies),
+      buildChatUserPrompt(ctx.message, ctx.snapshot, ctx.otherBuddies, ctx.history),
       aiChatResponseSchema
     );
     return { mode: "deepseek", response };
@@ -376,7 +377,7 @@ function planActionFallback(message: string): AiPlanActionResponse {
   return { action: "edit", reaction: null, editMode: mode, instruction: message, reply: "I'll make the smallest safe change and keep the current plan available." };
 }
 
-export async function planActionInterpret(message: string, candidate: Candidate): Promise<{ mode: AiMode; response: AiPlanActionResponse }> {
+export async function planActionInterpret(message: string, candidate: Candidate, history?: ChatTurn[]): Promise<{ mode: AiMode; response: AiPlanActionResponse }> {
   const visiblePlan = {
     title: candidate.title,
     category: candidate.category,
@@ -386,7 +387,7 @@ export async function planActionInterpret(message: string, candidate: Candidate)
   };
   if (currentAiMode() === "demo") return { mode: "demo", response: planActionFallback(message) };
   try {
-    const response = await callAiJson(buildPlanActionSystemPrompt(), buildPlanActionUserPrompt(message, visiblePlan), aiPlanActionResponseSchema);
+    const response = await callAiJson(buildPlanActionSystemPrompt(), buildPlanActionUserPrompt(message, visiblePlan, history), aiPlanActionResponseSchema);
     return { mode: "deepseek", response };
   } catch (err) {
     logger.warn("Plan action routing failed, using deterministic router", { error: String(err) });

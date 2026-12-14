@@ -1,5 +1,10 @@
 # PlanBuddy — Log
 
+## 2026-12-14 - v1.12.4 (fix): Buddy chat sees the conversation (chat-agent P16)
+
+Diogo: his agents ignore previous questions. `chatRespond` carried only the new message plus the app snapshot, so "and how much is it?" was answered as a first message.
+Now every chat call carries the last 6 turns of the same session, read server-side from `chat_messages` (or `plan_chat_messages` for the plan dock) before the new message is stored, so a refresh or restart keeps them. The system prompt has the continuity rule; the other-Buddies hub lookup uses a standalone query (short follow-up anchored to the previous user turn). New `src/server/chat/continuity.ts`; test `tests/integration/followup.test.ts`. No rolling summary: sessions are capped at 40 messages (`MAX_MESSAGES_PER_SESSION`), and 6 verbatim turns plus the app snapshot cover the thread.
+
 ## 2026-10-11 - v1.12.2 "Thor" (infra): plan-chat composer ported (regression fix)
 
 Reported right after the cutover went live: browsers now redirect to the

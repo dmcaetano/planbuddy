@@ -353,6 +353,8 @@ export interface ChatContext {
   seed: string;
   snapshot?: string;
   otherBuddies?: string;
+  /** Earlier turns of the same conversation, oldest first, excluding `message` (P16). */
+  history?: { role: "user" | "assistant"; content: string }[];
 }
 
 const CONSTRAINT_PHRASES = [
