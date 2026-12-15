@@ -1,4 +1,5 @@
 {
+  "account_id": "4d1e25d8d2f61748f0e5043c5af9ea53",
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "planbuddy",
   "main": "src/worker/index.ts",
