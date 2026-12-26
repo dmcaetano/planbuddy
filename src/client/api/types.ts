@@ -9,7 +9,6 @@ export type {
   Hunch,
   HunchEvidence,
   ChatSession,
-  ChatMessage,
   PlanChatMessage,
   PlanSpec,
   Candidate,
@@ -68,3 +67,6 @@ export interface BlockedFriend {
   displayName: string;
   blockedAt: string;
 }
+
+import type { ChatMessage as SharedChatMessage } from "@shared/types";
+export type ChatMessage = SharedChatMessage & { sources?: { title: string; url: string }[] };

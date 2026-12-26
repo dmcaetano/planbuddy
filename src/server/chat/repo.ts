@@ -19,6 +19,8 @@ interface MessageRow {
   role: ChatRole;
   content: string;
   created_at: string;
+  sources: ChatMessage["sources"] | null;
+  web_influenced: boolean;
 }
 
 function sessionToDomain(row: SessionRow): ChatSession {
@@ -33,7 +35,7 @@ function sessionToDomain(row: SessionRow): ChatSession {
 }
 
 function messageToDomain(row: MessageRow): ChatMessage {
-  return { id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at };
+  return { id: row.id, sessionId: row.session_id, role: row.role, content: row.content, createdAt: row.created_at, ...(row.sources?.length ? { sources: row.sources } : {}), ...(row.web_influenced ? { webInfluenced: true } : {}) };
 }
 
 export async function getOpenSession(userId: string): Promise<ChatSession | null> {
@@ -88,12 +90,12 @@ export async function listMessages(sessionId: string): Promise<ChatMessage[]> {
   return rows.map(messageToDomain);
 }
 
-export async function addMessage(sessionId: string, role: ChatRole, content: string): Promise<ChatMessage> {
+export async function addMessage(sessionId: string, role: ChatRole, content: string, options: { sources?: ChatMessage["sources"]; webInfluenced?: boolean } = {}): Promise<ChatMessage> {
   const db = await getDb();
   const id = newId();
   const { rows } = await db.query<MessageRow>(
-    `INSERT INTO chat_messages (id, session_id, role, content) VALUES ($1, $2, $3, $4) RETURNING *`,
-    [id, sessionId, role, content]
+    `INSERT INTO chat_messages (id, session_id, role, content, sources, web_influenced) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [id, sessionId, role, content, JSON.stringify(options.sources ?? []), options.webInfluenced ?? false]
   );
   await db.query("UPDATE chat_sessions SET message_count = message_count + 1 WHERE id = $1", [sessionId]);
   return messageToDomain(rows[0]);

@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { chatMessageCreateSchema, timeOffCreateSchema } from "../shared/schemas.js";
 import { createTimeOff } from "../server/timeoff/repo.js";
-import { confirmRelationship, endChatSession, getChatSession, postChatMessage } from "../server/chat/service.js";
+import { confirmChatAction, confirmRelationship, endChatSession, getChatSession, postChatMessage } from "../server/chat/service.js";
 import { requireAuth } from "./middleware.js";
 import { parseBody } from "./http.js";
 import { aiRateLimiter } from "./rateLimit.js";
+import { syncToHub } from "../server/omni/hub.js";
 import { z } from "zod";
 
 const confirmRelationshipSchema = z
@@ -29,8 +30,29 @@ chatRouter.post("/session/end", async (c) => {
 chatRouter.post("/session/:id/messages", aiRateLimiter, async (c) => {
   const body = await parseBody(c, chatMessageCreateSchema);
   if (body instanceof Response) return body;
-  const result = await postChatMessage(c.get("user")!.id, c.req.param("id"), body.content);
-  return c.json(result, 201);
+  if (!c.req.header("accept")?.includes("application/x-ndjson")) {
+    return c.json(await postChatMessage(c.get("user")!.id, c.req.param("id"), body.content), 201);
+  }
+  const userId = c.get("user")!.id;
+  const id = c.req.param("id");
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const stream = new ReadableStream({
+    cancel() { cancelled = true; },
+    async start(controller) {
+      const send = (value: unknown) => { if (!cancelled) { try { controller.enqueue(encoder.encode(JSON.stringify(value) + "\n")); } catch { cancelled = true; } } };
+      try {
+        const result = await postChatMessage(userId, id, body.content, () => send({ type: "searching" }));
+        if (result.memoryUpdates.length || (Array.isArray(result.applied) && result.applied.length)) {
+          c.executionCtx.waitUntil(syncToHub(userId));
+        }
+        send({ type: "result", result });
+      }
+      catch { send({ type: "error", message: "Could not complete chat." }); }
+      finally { if (!cancelled) { try { controller.close(); } catch { /* disconnected */ } } }
+    },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });
 });
 
 chatRouter.post("/confirm-relationship", async (c) => {
@@ -45,4 +67,10 @@ chatRouter.post("/confirm-time-off", async (c) => {
   if (body instanceof Response) return body;
   const timeOff = await createTimeOff(c.get("user")!.id, body);
   return c.json({ timeOff }, 201);
+});
+
+chatRouter.post("/confirm-action", async (c) => {
+  const body = await parseBody(c, z.object({ proposalId: z.string().min(1).max(64) }));
+  if (body instanceof Response) return body;
+  return c.json(await confirmChatAction(c.get("user")!.id, body.proposalId));
 });

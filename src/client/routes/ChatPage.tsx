@@ -1,3 +1,7 @@
+import { requestNewPlan } from "../lib/newPlan";
+import WebActionProposal, { type WebAction } from "../components/WebActionProposal";
+import { postChat } from "../api/chatStream";
+import ChatSources from "../components/ChatSources";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api/client";
@@ -22,6 +26,8 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [webAction, setWebAction] = useState<{ id: string; value: WebAction } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdates, setLastUpdates] = useState<MemoryUpdate[]>([]);
   const [specUpdate, setSpecUpdate] = useState<{ scale: string | null; moodContext: string | null } | null>(null);
@@ -51,6 +57,7 @@ export default function ChatPage() {
   async function send() {
     if (!session || !input.trim() || sending) return;
     setError(null);
+    setWebAction(null);
     setSending(true);
     setProposal(null);
     setTimeOffProposal(null);
@@ -61,21 +68,22 @@ export default function ChatPage() {
       { id: `temp-${Date.now()}`, sessionId: session.id, role: "user", content, createdAt: new Date().toISOString() },
     ]);
     try {
-      const data = await api.post<{
+      const data = await postChat<{
         userMessage: ChatMessage;
         assistantMessage: ChatMessage;
         memoryUpdates: MemoryUpdate[];
         specUpdate: { scale: string | null; moodContext: string | null } | null;
         session: ChatSession;
-        relationshipProposal?: RelationshipProposal | null;
+        actionProposal?: WebAction | null; relationshipProposal?: RelationshipProposal | null;
         timeOffProposal?: TimeOffProposal | null;
         applied?: AppliedChange[];
         user?: PublicUser | null;
-      }>(`/chat/session/${session.id}/messages`, { content });
+      }>(`/chat/session/${session.id}/messages`, { content }, () => setSearching(true));
       setMessages((prev) => [...prev.slice(0, -1), data.userMessage, data.assistantMessage]);
       setLastUpdates(data.memoryUpdates);
       setSpecUpdate(data.specUpdate);
       setSession(data.session);
+      setWebAction(data.actionProposal ? { id: data.assistantMessage.id, value: data.actionProposal } : null);
       setProposal(data.relationshipProposal ? { id: data.assistantMessage.id, value: data.relationshipProposal } : null);
       setTimeOffProposal(data.timeOffProposal ? { id: data.assistantMessage.id, value: data.timeOffProposal } : null);
       setApplied(data.applied?.length ? { id: data.assistantMessage.id, changes: data.applied } : null);
@@ -83,7 +91,7 @@ export default function ChatPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Message didn't send. Please try again.");
     } finally {
-      setSending(false);
+      setSending(false); setSearching(false);
     }
   }
 
@@ -101,7 +109,7 @@ export default function ChatPage() {
       <div>
         <div className="eyebrow">Chat</div>
         <h1>Talk it through</h1>
-        <p>Mention a household constraint or a taste directly and PlanBuddy will remember it, with the exact quote to prove it.</p>
+        <p>Mention a household constraint or a taste directly and PlanBuddy will remember it, with the exact quote to prove it. You can also ask Buddy to look up current information on the web.</p>
       </div>
 
       {session?.status === "ended" && (
@@ -128,9 +136,12 @@ export default function ChatPage() {
             {messages.map((m) => (
               <div key={m.id} className={`chat-bubble ${m.role === "user" ? "chat-bubble--user" : "chat-bubble--assistant"}`}>
                 {m.content}
+                {m.role === "assistant" && <ChatSources sources={m.sources} />}
               </div>
             ))}
-            {proposal && <RelationshipProposalChips key={proposal.id} proposal={proposal.value} />}
+            {searching && <div className="chat-bubble chat-bubble--assistant" role="status">{navigator.language.toLowerCase().startsWith("pt") ? "A pesquisar na web…" : "Searching the web…"}</div>}
+            {webAction && <WebActionProposal key={webAction.id} proposal={webAction.value} onPlanRequest={(scope) => requestNewPlan(scope, false, navigate)} />}
+      {proposal && <RelationshipProposalChips key={proposal.id} proposal={proposal.value} />}
             {timeOffProposal && <TimeOffProposalChips key={timeOffProposal.id} proposal={timeOffProposal.value} />}
             {applied && <AppliedChanges key={applied.id} changes={applied.changes} />}
             <div ref={bottomRef} />

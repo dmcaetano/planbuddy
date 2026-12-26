@@ -4,6 +4,7 @@ import {
   aiChatResponseSchema,
   aiFeedbackResponseSchema,
   aiGenerateResponseSchema,
+  aiPlaceResearchResponseSchema,
   aiEventFeatureResponseSchema,
   aiPlanActionResponseSchema,
   type AiChatResponse,
@@ -13,7 +14,7 @@ import {
   type AiPlaceResearchResponse,
   type AiPlanActionResponse,
 } from "../../shared/schemas.js";
-import { callAiJson, AiUnavailableError, type GroundingSource } from "./deepseek.js";
+import { callAiJson, callAiJsonGrounded, AiUnavailableError, type GroundingSource } from "./deepseek.js";
 import {
   buildChatSystemPrompt,
   buildChatUserPrompt,
@@ -21,17 +22,20 @@ import {
   buildFeedbackUserPrompt,
   buildEventFeatureSystemPrompt,
   buildEventFeatureUserPrompt,
+  buildPlaceResearchSystemPrompt,
+  buildPlaceResearchUserPrompt,
+  minimumPlaceResearchCount,
   buildGenerateSystemPrompt,
   buildGenerateUserPrompt,
   buildPlanActionSystemPrompt,
   buildPlanActionUserPrompt,
 } from "./prompts.js";
-import { chatRespondDemo, feedbackExtractDemo, generateCandidatesDemo, generateQuickFallback, type ChatContext, type GenerateContext } from "./demoAi.js";
+import { chatRespondDemo, feedbackExtractDemo, generateCandidatesDemo, type ChatContext, type GenerateContext } from "./demoAi.js";
 import type { ChatTurn } from "../chat/continuity.js";
 import type { Candidate } from "../../shared/types.js";
 import type { ProgressReporter } from "../plans/engine/stages.js";
 
-export type AiMode = "deepseek" | "gemini-grounded" | "demo";
+export type AiMode = "deepseek" | "demo";
 
 export function currentAiMode(): AiMode {
   return !isTest && env.OPENROUTER_API_KEY ? "deepseek" : "demo";
@@ -100,111 +104,36 @@ export async function generateCandidates(
   ctx: GenerateContext,
   report?: ProgressReporter
 ): Promise<{ mode: AiMode; response: AiGenerateResponse; groundingSources: GroundingSource[] }> {
-  if (currentAiMode() === "demo") {
+  if (isTest) {
     await report?.("composing_plan");
     return { mode: "demo", response: generateCandidatesDemo(ctx), groundingSources: [] };
   }
-  const composingEvent = (detail: string) => {
-    void report?.("composing_plan", detail);
-  };
-  composingEvent("Making your best plan now");
   try {
-    const response = await callAiJson(
-      buildGenerateSystemPrompt(ctx, true),
-      buildGenerateUserPrompt(ctx, true),
-      aiGenerateResponseSchema,
-      { reason: true, onEvent: composingEvent }
-    );
-    const qualityIssue = quickPlanQualityIssue(response, ctx);
-    if (qualityIssue) throw new Error(`Fast plan quality gate: ${qualityIssue}`);
-    return { mode: "deepseek", response, groundingSources: [] };
-  } catch (err) {
-    logger.warn("Fast plan call unavailable; using immediate deterministic fallback", { error: String(err) });
-    composingEvent("Using your saved preferences to finish instantly");
-    return { mode: "demo", response: generateQuickFallback(ctx), groundingSources: [] };
-  }
-
-  /* Legacy two-call grounding/composition pipeline retained here only as
-     migration context; the one-click product path above intentionally does
-     not execute it.
-
-    const groundingEvent = (detail: string) => {
-      void report?.("grounding_places", detail);
-    };
-    const composingEvent = (detail: string) => {
-      void report?.("composing_plan", detail);
-    };
-
-    groundingEvent(`Scouting cafés, restaurants and sights near ${ctx.homeBaseLabel ?? "your area"}`);
-    let research;
-    if (env.GEMINI_API_KEY) {
-      try {
-        research = await researchPlacesWithGemini(ctx);
-      } catch (geminiGroundingError) {
-        logger.warn("Gemini place grounding failed; retrying with DeepSeek web search", {
-          error: String(geminiGroundingError),
-        });
-        groundingEvent("Taking a different scouting route…");
-        research = await callAiJsonGrounded(
-          buildPlaceResearchSystemPrompt(ctx),
-          buildPlaceResearchUserPrompt(ctx),
-          aiPlaceResearchResponseSchema,
-          { onEvent: groundingEvent }
-        );
+    await report?.("grounding_places", "Searching public sources for places");
+    const research = await callAiJsonGrounded(buildPlaceResearchSystemPrompt(ctx), buildPlaceResearchUserPrompt(ctx), aiPlaceResearchResponseSchema);
+    const urls = new Set(research.groundingSources.map((source) => source.url));
+    const groundedPlaces = research.data.places.filter((place) => urls.has(place.sourceUrl));
+    const allowedNames = new Set(groundedPlaces.map((place) => normalizedPlaceName(place.name)));
+    if (allowedNames.size < minimumPlaceResearchCount(ctx)) {
+      throw new Error("Public search returned too few distinct citation-backed places");
+    }
+    const generationContext = { ...ctx, groundedPlaces };
+    await report?.("composing_plan", formatVenueDetail(groundedPlaces.map((place) => place.name)));
+    const response = await callAiJson(buildGenerateSystemPrompt(generationContext), buildGenerateUserPrompt(generationContext), aiGenerateResponseSchema, { heavy: true });
+    for (const candidate of response.candidates) {
+      const places = [...candidate.beats.map((beat) => beat.place), candidate.fallback?.place].filter((place): place is NonNullable<typeof place> => Boolean(place));
+      if (candidate.beats.some((beat) => !beat.place) || places.some((place) => !allowedNames.has(normalizedPlaceName(place.name)))) {
+        throw new Error("Plan contains a place outside the cited research");
       }
-    } else {
-      research = await callAiJsonGrounded(
-        buildPlaceResearchSystemPrompt(ctx),
-        buildPlaceResearchUserPrompt(ctx),
-        aiPlaceResearchResponseSchema,
-        { onEvent: groundingEvent }
-      );
     }
-    const allowedUrls = new Set(research.groundingSources.map((source) => normalizeSourceUrl(source.url)));
-    const groundedPlaces = research.data.places.filter((place) => allowedUrls.has(normalizeSourceUrl(place.sourceUrl)));
-    if (groundedPlaces.length < 4) {
-      throw new Error("Place research did not return enough citation-backed places");
-    }
-    groundingEvent(`Found ${groundedPlaces.length} real places worth considering`);
-
-    const generationContext: GenerateContext = { ...ctx, groundedPlaces };
-    composingEvent(formatVenueDetail(groundedPlaces.map((place) => place.name)));
-    let response: AiGenerateResponse;
-    if (env.GEMINI_API_KEY) {
-      try {
-        response = await composePlanWithGemini(generationContext);
-      } catch (geminiError) {
-        logger.warn("Gemini composition failed; retrying the grounded dossier with DeepSeek", {
-          error: String(geminiError),
-        });
-        composingEvent("Drafting your route");
-        response = await callAiJson(
-          buildGenerateSystemPrompt(generationContext),
-          buildGenerateUserPrompt(generationContext),
-          aiGenerateResponseSchema,
-          { heavy: true, onEvent: composingEvent }
-        );
-      }
-    } else {
-      composingEvent("Drafting your route");
-      response = await callAiJson(
-        buildGenerateSystemPrompt(generationContext),
-        buildGenerateUserPrompt(generationContext),
-        aiGenerateResponseSchema,
-        { heavy: true, onEvent: composingEvent }
-      );
-    }
-    return {
-      mode: env.GEMINI_API_KEY ? "gemini-grounded" : "deepseek",
-      response: canonicalizeCandidatePlaces(response, groundedPlaces),
-      groundingSources: research.groundingSources,
-    };
-  } catch (err) {
-    logger.error("Grounded plan generation unavailable", { error: String(err) });
-    if (err instanceof AiUnavailableError) throw err;
-    throw new AiUnavailableError("Grounded plan generation unavailable");
+    const canonical = canonicalizeCandidatePlaces(response, groundedPlaces);
+    const qualityIssue = quickPlanQualityIssue(canonical, ctx);
+    if (qualityIssue) throw new Error(qualityIssue);
+    return { mode: "deepseek", response: canonical, groundingSources: research.groundingSources };
+  } catch (error) {
+    logger.warn("Public place search or grounded planning failed", { error: String(error) });
+    throw new AiUnavailableError("Public place search or grounded planning is unavailable. Please try again.");
   }
-  */
 }
 
 function normalizedPlaceName(value: string): string {
@@ -254,7 +183,7 @@ export async function chatRespond(ctx: ChatContext): Promise<{ mode: AiMode; res
   try {
     const response = await callAiJson(
       buildChatSystemPrompt(),
-      buildChatUserPrompt(ctx.message, ctx.snapshot, ctx.otherBuddies, ctx.history),
+      buildChatUserPrompt(ctx.message, ctx.snapshot, ctx.otherBuddies, ctx.history, ctx.webData),
       aiChatResponseSchema
     );
     return { mode: "deepseek", response };

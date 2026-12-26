@@ -1196,3 +1196,9 @@ button {
 .applied-change__label--undone { text-decoration: line-through; opacity: 0.6; }
 .applied-change__undo { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--plum); font-weight: 700; font-size: 0.76rem; cursor: pointer; padding: 4px 6px; }
 .applied-change__done { color: var(--ink-faint); font-size: 0.74rem; }
+
+/* Keep untrusted source titles within narrow chat bubbles. */
+.chat-bubble, .buddy-message { min-width: 0; overflow-wrap: anywhere; }
+.chat-sources { border-top: 1px solid var(--hairline); margin-top: 8px; padding-top: 6px; font-size: 0.78rem; }
+.chat-sources ul { margin: 3px 0 0; padding-left: 18px; }
+.chat-sources a { color: inherit; overflow-wrap: anywhere; }

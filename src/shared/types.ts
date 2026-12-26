@@ -131,6 +131,8 @@ export interface ChatMessage {
   role: ChatRole;
   content: string;
   createdAt: string;
+  sources?: Array<{ title: string; url: string }>;
+  webInfluenced?: boolean;
 }
 
 export interface PlanSpec {

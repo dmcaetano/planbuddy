@@ -67,7 +67,8 @@ app.use("/api/*", attachUser);
 // inside waitUntil's ~30s post-response ceiling.
 async function syncAfterMutation(c: import("hono").Context, next: import("hono").Next): Promise<void> {
   await next();
-  if (c.req.method !== "GET" && c.res.status < 400) {
+  const streamedChat = c.res.headers.get("content-type")?.startsWith("application/x-ndjson");
+  if (c.req.method !== "GET" && c.res.status < 400 && !streamedChat) {
     const user = c.get("user");
     if (user) c.executionCtx?.waitUntil(syncToHub(user.id));
   }

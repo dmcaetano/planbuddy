@@ -1,3 +1,6 @@
+import WebActionProposal, { type WebAction } from "../components/WebActionProposal";
+import { postChat } from "../api/chatStream";
+import ChatSources from "../components/ChatSources";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Bot, ChevronUp, MessageCircle, RefreshCw, Send, Sparkles, X } from "lucide-react";
@@ -19,6 +22,8 @@ function MemoryBuddyThread({ onPlanRequest }: { onPlanRequest: (scope: NewPlanSc
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [webAction, setWebAction] = useState<{ id: string; value: WebAction } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<{ id: string; value: RelationshipProposal } | null>(null);
   const [timeOffProposal, setTimeOffProposal] = useState<{ id: string; value: TimeOffProposal } | null>(null);
@@ -36,12 +41,13 @@ function MemoryBuddyThread({ onPlanRequest }: { onPlanRequest: (scope: NewPlanSc
   async function send() {
     const content = input.trim();
     if (!session || !content || sending) return;
-    setInput(""); setSending(true); setError(null); setProposal(null); setTimeOffProposal(null); setApplied(null);
+    setInput(""); setSending(true); setError(null); setWebAction(null); setProposal(null); setTimeOffProposal(null); setApplied(null);
     setMessages((current) => [...current, { id: `local-${Date.now()}`, sessionId: session.id, role: "user", content, createdAt: new Date().toISOString() }]);
     try {
-      const data = await api.post<{ userMessage: ChatMessage; assistantMessage: ChatMessage; session: ChatSession; relationshipProposal?: RelationshipProposal | null; timeOffProposal?: TimeOffProposal | null; applied?: AppliedChange[]; user?: PublicUser | null; planRequest?: { scope: NewPlanScope } | null }>(`/chat/session/${session.id}/messages`, { content });
+      const data = await postChat<{ userMessage: ChatMessage; assistantMessage: ChatMessage; session: ChatSession; actionProposal?: WebAction | null; relationshipProposal?: RelationshipProposal | null; timeOffProposal?: TimeOffProposal | null; applied?: AppliedChange[]; user?: PublicUser | null; planRequest?: { scope: NewPlanScope } | null }>(`/chat/session/${session.id}/messages`, { content }, () => setSearching(true));
       setMessages((current) => [...current.slice(0, -1), data.userMessage, data.assistantMessage]);
       setSession(data.session);
+      setWebAction(data.actionProposal ? { id: data.assistantMessage.id, value: data.actionProposal } : null);
       setProposal(data.relationshipProposal ? { id: data.assistantMessage.id, value: data.relationshipProposal } : null);
       setTimeOffProposal(data.timeOffProposal ? { id: data.assistantMessage.id, value: data.timeOffProposal } : null);
       if (data.planRequest) onPlanRequest(data.planRequest.scope);
@@ -52,18 +58,19 @@ function MemoryBuddyThread({ onPlanRequest }: { onPlanRequest: (scope: NewPlanSc
     } catch (err) {
       setMessages((current) => current.filter((message) => !message.id.startsWith("local-")));
       setError(err instanceof ApiError ? err.message : "Buddy couldn't send that. Try again.");
-    } finally { setSending(false); }
+    } finally { setSending(false); setSearching(false); }
   }
 
   return <div className="buddy-thread">
-    <p className="buddy-thread__intro">Tell me what you love, what must work, or what feels off. I’ll keep durable facts visible in Memory.</p>
+    <p className="buddy-thread__intro">Tell me what you love, what must work, or what feels off. I’ll keep durable facts visible in Memory. Ask me to look up current information on the web.</p>
     <div className="buddy-thread__messages" aria-live="polite">
       {messages.length === 0 && <div className="buddy-empty">Try “we want quieter weekends” or “my Pom comes with us.”</div>}
-      {messages.map((message) => <div className={`buddy-message buddy-message--${message.role}`} key={message.id}>{message.content}</div>)}
+      {messages.map((message) => <div className={`buddy-message buddy-message--${message.role}`} key={message.id}>{message.content}{message.role === "assistant" && <ChatSources sources={message.sources} />}</div>)}
+      {webAction && <WebActionProposal key={webAction.id} proposal={webAction.value} onPlanRequest={onPlanRequest} />}
       {proposal && <RelationshipProposalChips key={proposal.id} proposal={proposal.value} />}
       {timeOffProposal && <TimeOffProposalChips key={timeOffProposal.id} proposal={timeOffProposal.value} />}
       {applied && <AppliedChanges key={applied.id} changes={applied.changes} />}
-      {sending && <div className="buddy-message buddy-message--assistant"><Sparkles size={14} /> Thinking with your memory…</div>}
+      {sending && <div className="buddy-message buddy-message--assistant"><Sparkles size={14} /> {searching ? (navigator.language.toLowerCase().startsWith("pt") ? "A pesquisar na web…" : "Searching the web…") : "Thinking with your memory…"}</div>}
       <div ref={bottomRef} />
     </div>
     {error && <div className="error-banner">{error}</div>}

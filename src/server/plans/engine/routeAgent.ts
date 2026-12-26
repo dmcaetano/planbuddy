@@ -16,7 +16,7 @@ export type AgentRoutePick = z.infer<typeof submitSchema>;
 
 const SYSTEM_PROMPT = [
   "You are the planner for PlanBuddy. You build ONE real outing route for a group: one restaurant plus two different nearby non-food stops.",
-  "You have tools. Use them: read the group's profile and history first, search the real venue catalogue for restaurants (and run live_search_places so today's OpenStreetMap data backs your choice, especially for specific cuisines or when results look thin), look up the walkable stops around the restaurants you like, test a candidate route with check_route, then finish with submit_route.",
+  "You have tools. Use them: read the group's profile and history first, search the real venue catalogue for restaurants; optionally use live_search_places to compare public search with the verified catalogue, look up the walkable stops around the restaurants you like, test a candidate route with check_route, then finish with submit_route.",
   "You may only use venue ids returned by the tools. Never invent a place or an id; the server rejects anything else.",
   "Do real work before committing: search with several different queries that reflect the loved tastes and the occasion, compare a few restaurants, and read their stop lists. Do not take the first result.",
   "Prefer places a local would recommend over chains, tourist traps, food courts and hotel bars. Match loved tastes and the occasion; never break the avoid tastes or constraints. Keep the restaurant reasonably close to home unless the request asks for a trip.",
@@ -58,7 +58,7 @@ const TOOLS: AgentTool[] = [
   },
   {
     name: "live_search_places",
-    description: "Search OpenStreetMap RIGHT NOW (today's data) for places the cached catalogue may lack or have stale. kind 'restaurant' searches around home (or around center_id) by cuisine/name, up to 12 km; kind 'stop' finds parks, viewpoints, museums up to 3 km around center_id. New places are added to the catalogue with ids you can use in check_route and submit_route.",
+    description: "Search public web sources and match results against the verified OpenStreetMap catalogue. kind 'restaurant' searches around home (or around center_id) by cuisine/name, up to 12 km; kind 'stop' finds parks, viewpoints, museums up to 3 km around center_id. Only verified catalogue matches have ids you can use in check_route and submit_route.",
     parameters: {
       type: "object",
       properties: {
@@ -165,13 +165,19 @@ export async function pickRouteWithAgent(
       return { output: { error: "live search is unavailable or used up; rely on search_restaurants and get_stops_near" } };
     }
     liveCalls += 1;
-    const found = await searchPlacesLive({
+    let found: ResolvedVenue[];
+    try {
+      found = await searchPlacesLive({
       lat: origin.lat,
       lng: origin.lng,
       radiusKm: typeof args.radius_km === "number" ? args.radius_km : kind === "restaurant" ? 8 : 1.5,
       kind,
       query: str(args.query),
-    });
+      }, venues);
+    } catch {
+      liveEmpty = 2;
+      return { output: { error: "Public search failed; use the verified catalogue instead." }, narration: "Public search failed; checking the verified catalogue instead" };
+    }
     if (found.length === 0) liveEmpty += 1;
     let added = 0;
     for (const venue of found) {

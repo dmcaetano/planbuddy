@@ -8,7 +8,7 @@ import { aiRateLimiter } from "../rateLimit.js";
 import { chatMessageCreateSchema, timeOffCreateSchema } from "../../shared/schemas.js";
 import { createTimeOff } from "../timeoff/repo.js";
 import { z } from "zod";
-import { confirmRelationship, endChatSession, getChatSession, postChatMessage } from "./service.js";
+import { confirmChatAction, confirmRelationship, endChatSession, getChatSession, postChatMessage } from "./service.js";
 
 export const chatRouter = Router();
 chatRouter.use(requireAuth);
@@ -32,8 +32,15 @@ chatRouter.post(
   aiRateLimiter,
   validateBody(chatMessageCreateSchema),
   asyncHandler(async (req, res) => {
-    const result = await postChatMessage(req.user!.id, req.params.id, req.body.content);
-    res.status(201).json(result);
+    if (!req.accepts("application/x-ndjson") || !req.get("accept")?.includes("application/x-ndjson")) {
+      res.status(201).json(await postChatMessage(req.user!.id, req.params.id, req.body.content));
+      return;
+    }
+    res.status(200).type("application/x-ndjson");
+    try {
+      const result = await postChatMessage(req.user!.id, req.params.id, req.body.content, () => res.write(JSON.stringify({ type: "searching" }) + "\n"));
+      res.end(JSON.stringify({ type: "result", result }) + "\n");
+    } catch { res.end(JSON.stringify({ type: "error", message: "Could not complete chat." }) + "\n"); }
   })
 );
 
@@ -64,3 +71,7 @@ chatRouter.post(
     res.status(201).json({ timeOff });
   })
 );
+
+chatRouter.post("/confirm-action", validateBody(z.object({ proposalId: z.string().min(1).max(64) })), asyncHandler(async (req, res) => {
+  res.json(await confirmChatAction(req.user!.id, req.body.proposalId));
+}));

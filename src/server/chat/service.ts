@@ -5,6 +5,10 @@
 // Worker merely by being imported (live-verified for moment/routes.ts:
 // "Uncaught TypeError: require_streams(...) is not a function" deep in
 // body-parser/iconv-lite). Nothing here imports express.
+import { getDb, withPooledDb } from "../db/client.js";
+import { newId } from "../db/id.js";
+import { aiAppActionSchema } from "../../shared/schemas.js";
+import { isExplicitSearch, validateSearchQuery, searchWeb } from "./webSearch.js";
 import { otherBuddiesBlock } from "../omni/hub.js";
 import { HttpError } from "../http.js";
 import { MAX_MESSAGES_PER_SESSION, addMessage, endSession, getOrCreateOpenSession, getSession, listMessages } from "./repo.js";
@@ -100,9 +104,14 @@ export interface PostMessageResult {
   applied?: unknown;
   user?: unknown;
   planRequest?: unknown;
+  actionProposal?: { id: string; actions: unknown[] } | null;
 }
 
-export async function postChatMessage(userId: string, sessionId: string, content: string): Promise<PostMessageResult> {
+export async function postChatMessage(userId: string, sessionId: string, content: string, onSearching?: () => void): Promise<PostMessageResult> {
+  return withPooledDb(() => postChatMessageInner(userId, sessionId, content, onSearching));
+}
+
+async function postChatMessageInner(userId: string, sessionId: string, content: string, onSearching?: () => void): Promise<PostMessageResult> {
   const session = await getSession(userId, sessionId);
   if (!session) throw new HttpError(404, "Not found");
   if (session.status !== "open") {
@@ -110,7 +119,8 @@ export async function postChatMessage(userId: string, sessionId: string, content
   }
 
   // Earlier turns of this session, read from the DB BEFORE the new message is stored (P16: every call sees the conversation).
-  const history = recentTurns(await listMessages(session.id));
+  const savedHistory = await listMessages(session.id);
+  const history = recentTurns(savedHistory);
   const userMessage = await addMessage(session.id, "user", content);
 
   // "<Name> is my <relationship>": propose only; nothing is written until the confirm endpoint is called.
@@ -160,24 +170,47 @@ export async function postChatMessage(userId: string, sessionId: string, content
   }
 
   const snapshot = await buildAppSnapshot(userId);
-  const { mode, response } = await chatRespond({
-    message: content,
-    seed: userMessage.id,
-    snapshot,
-    // Retrieval uses the standalone question (a short follow-up is anchored to the previous user turn), never the raw follow-up.
+  const context = {
+    message: content, seed: userMessage.id, snapshot,
     otherBuddies: (await otherBuddiesBlock(userId, standaloneQuery(content, history))) || undefined,
     history,
-  });
-  const appResult = await applyAppActions(userId, response.actions, content);
-  const assistantMessage = await addMessage(
-    session.id,
-    "assistant",
-    composeAssistantReply(response.reply, response.actions.length, appResult)
-  );
+  };
+  const first = await chatRespond(context);
+  const appQuestion = /\b(?:my|our|meu|minha|meus|minhas|nosso|nossa)\b.{0,80}\b(?:plan\w*|people|circle|settings|preferences|tastes|plano\w*|pessoas|prefer[eê]ncias|dados)\b/i.test(content);
+  const explicit = !appQuestion && isExplicitSearch(content);
+  const query = appQuestion ? null : first.response.searchQuery?.trim() || null;
+  // Validate both the current request and the model's rewrite before a public lookup.
+  const blocked = (explicit || !!query) && !validateSearchQuery(content, snapshot);
+  const invalidQuery = !!query && !validateSearchQuery(query, snapshot);
+  const web = query && !blocked && !invalidQuery ? await searchWeb(userId, query, onSearching) : null;
+  const hasWeb = web?.status === "ok" && !!web.text && web.sources.length > 0;
+  const { mode, response } = hasWeb ? await chatRespond({ ...context, webData: web.text }) : first;
+  const webInfluenced = hasWeb || savedHistory.some((m) => m.webInfluenced);
+  const automatic = !webInfluenced && !query && !explicit;
+  const appResult = await applyAppActions(userId, automatic ? response.actions : [], content);
+  let actionProposal: PostMessageResult["actionProposal"] = null;
+  // A web-influenced turn needs approval before any application data changes.
+  if (!automatic && !blocked && !invalidQuery && response.actions.length) {
+    const id = newId();
+    const db = await getDb();
+    await db.query(
+      "INSERT INTO chat_action_proposals (id, user_id, actions, source_message_id) VALUES ($1, $2, $3, $4)",
+      [id, userId, JSON.stringify(response.actions), userMessage.id]
+    );
+    actionProposal = { id, actions: response.actions };
+  }
+  const pt = /[ãõçáéíóú]|\b(?:procura|pesquisa|hoje|qual|onde|quanto|obrigad[oa])\b/i.test(content);
+  const status = blocked || invalidQuery ? (pt ? "Não pesquisei para proteger dados pessoais ou porque a pesquisa é inválida." : "I didn't search because the query may contain personal data or is invalid.") : web?.status === "off" ? (pt ? "A pesquisa na internet está desativada." : "Web search is turned off.") : web?.status === "limit" ? (pt ? "Atingiste o limite diário de pesquisas." : "The daily web search limit has been reached.") : web?.status === "failed" ? (pt ? "Não consegui pesquisar na internet agora." : "I couldn't search the web right now.") : web?.status === "ok" && !hasWeb ? (pt ? "Não encontrei resultados com fontes." : "I found no results with sources.") : explicit && !query ? (pt ? "Não foi possível formular uma pesquisa pública segura." : "I couldn't form a safe public search query.") : "";
+  const safeReply = response.reply
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
+    .replace(/<?(?:https?:\/\/|www\.)[^\s<>]+>?/gi, "");
+  const assistantMessage = await addMessage(session.id, "assistant",
+    [automatic ? composeAssistantReply(safeReply, response.actions.length, appResult) : safeReply, status, actionProposal ? (pt ? "Confirma a alteração proposta para a guardar." : "Confirm the proposed change to save it.") : ""].filter(Boolean).join(" "),
+    { sources: hasWeb ? web.sources : [], webInfluenced });
 
   const memoryUpdates: PostMessageResult["memoryUpdates"] = [];
 
-  for (const extraction of response.extractions) {
+  for (const extraction of automatic ? response.extractions : []) {
     const quoteValid = verifyQuote(content, extraction.quote, extraction.quoteStart, extraction.quoteEnd);
     const participant = extraction.participantName ? await findParticipantByName(userId, extraction.participantName) : null;
 
@@ -238,6 +271,7 @@ export async function postChatMessage(userId: string, sessionId: string, content
     memoryUpdates,
     relationshipProposal: null,
     timeOffProposal: null,
+    actionProposal,
     applied: appResult.applied,
     user: appResult.user,
     planRequest: appResult.planRequest,
@@ -269,4 +303,21 @@ export async function confirmRelationship(
   }
   const participant = await createParticipant(userId, { name: name!, kind: "person", relationship });
   return { participant, created: true };
+}
+
+/** Claim a stored proposal once, scoped to its owner; never trust client-supplied actions. */
+export async function confirmChatAction(userId: string, proposalId: string) {
+  const db = await getDb();
+  const { rows } = await db.query<{ actions: unknown; source_message: string }>(
+    `UPDATE chat_action_proposals AS proposal
+     SET claimed_at = now()
+     FROM chat_messages AS message
+     WHERE proposal.id = $1 AND proposal.user_id = $2 AND proposal.claimed_at IS NULL
+       AND message.id = proposal.source_message_id
+     RETURNING proposal.actions, message.content AS source_message`,
+    [proposalId, userId]
+  );
+  if (!rows[0]) throw new HttpError(404, "Proposal not found or already used");
+  const actions = aiAppActionSchema.array().max(8).parse(rows[0].actions);
+  return applyAppActions(userId, actions, rows[0].source_message);
 }

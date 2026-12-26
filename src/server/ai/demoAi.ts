@@ -352,6 +352,7 @@ export interface ChatContext {
   message: string;
   seed: string;
   snapshot?: string;
+  webData?: string;
   otherBuddies?: string;
   /** Earlier turns of the same conversation, oldest first, excluding `message` (P16). */
   history?: { role: "user" | "assistant"; content: string }[];

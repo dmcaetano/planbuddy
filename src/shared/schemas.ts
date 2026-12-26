@@ -197,7 +197,7 @@ export const aiPlaceResearchResponseSchema = z.object({
       })
     )
     .min(3)
-    .max(8),
+    .max(12),
 });
 export type AiPlaceResearchResponse = z.infer<typeof aiPlaceResearchResponseSchema>;
 
@@ -335,6 +335,7 @@ export const aiAppActionSchema = z.object({
 export type AiAppAction = z.infer<typeof aiAppActionSchema>;
 
 export const aiChatResponseSchema = z.object({
+  searchQuery: z.string().nullable().optional(),
   reply: z.string().min(1).max(1200),
   specUpdate: aiSpecUpdateSchema.nullable().optional(),
   extractions: z.array(aiExtractionSchema).max(10).default([]),

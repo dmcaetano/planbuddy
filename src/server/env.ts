@@ -11,25 +11,18 @@ const envSchema = z.object({
   PLANBUDDY_DATA_DIR: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_API_KEY_FILE: z.string().optional(),
+  WEB_SEARCH_ENABLED: z.string().default("true").transform((value) => value.toLowerCase() !== "false"),
   MODEL_ID: z.string().default("deepseek/deepseek-v4-flash"),
   // Plan generation is latency-sensitive and can use a smaller structured
   // model independently from the conversational/memory model above.
   FAST_MODEL_ID: z.string().default("deepseek/deepseek-v4-flash"),
-  GEMINI_API_KEY: z.string().optional(),
-  GEMINI_API_KEY_FILE: z.string().optional(),
-  GROUNDING_MODEL_ID: z.string().default("gemini-3.5-flash"),
   AI_TIMEOUT_MS: z.coerce.number().int().min(5000).max(120000).default(45000),
   // The one-click path is deliberately bounded. If the provider cannot
   // return a direct structured plan quickly, the deterministic fallback wins
   // instead of making the user watch a multi-minute research chain.
   AI_FAST_TIMEOUT_MS: z.coerce.number().int().min(5000).max(30000).default(25000),
-  // Gemini should fail over to the DeepSeek fallback chain fast during a
-  // provider outage (e.g. 503 "high demand") rather than let a hung request
-  // eat into the overall generation budget.
-  GEMINI_TIMEOUT_MS: z.coerce.number().int().min(5000).max(60000).default(30000),
   // Grounded web-search and full plan-composition DeepSeek calls carry much
   // larger reasoning+content token budgets than chat/feedback JSON and need
-  // real wall-clock headroom to finish, especially as a Gemini fallback.
   // Generation runs as a background job with no HTTP deadline; the only hard
   // ceiling is the 10-minute interrupted-job sweep. DeepSeek with live web
   // search under provider load routinely needs >90s, so give it real room:
@@ -82,19 +75,9 @@ if (!openRouterApiKey && parsed.data.OPENROUTER_API_KEY_FILE) {
   }
 }
 
-let geminiApiKey = parsed.data.GEMINI_API_KEY;
-if (!geminiApiKey && parsed.data.GEMINI_API_KEY_FILE) {
-  try {
-    geminiApiKey = readFileSync(parsed.data.GEMINI_API_KEY_FILE, "utf8").trim();
-  } catch {
-    // Grounding can fall back to the existing OpenRouter path when unavailable.
-  }
-}
-
 export const env = {
   ...parsed.data,
   OPENROUTER_API_KEY: openRouterApiKey,
-  GEMINI_API_KEY: geminiApiKey,
 };
 export const isProduction = env.NODE_ENV === "production";
 export const isTest = env.NODE_ENV === "test";

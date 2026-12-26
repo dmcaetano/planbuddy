@@ -1,5 +1,13 @@
 # PlanBuddy — Log
 
+## 2026-12-26 - v1.13.0 (workspace patch): web search
+
+Removed Gemini grounding and request-time Overpass discovery. OpenRouter Parallel supplies public place research, with existing catalogue checks retained. Buddy selects a public query in its first model call and makes at most one lookup per message. Both chat views show progress, saved sources, and confirmation for changes proposed after web material enters the conversation. Migration `0019_chat_web.sql` adds citations, a 15-per-user UTC-day quota, and one-time action proposals. `WEB_SEARCH_ENABLED=false` turns off chat search. The 390 px check used a mocked response. The workspace had no OpenRouter key for the live searches or the engine comparison.
+
+Verification covered the 390 px chat and dock, streamed search and stored sources, planning failures, typecheck, lint, build and the Worker dry run. Vitest passed 452 tests and reproduced the baseline Buddy Contract failure. Three of four existing Playwright journeys passed. The Buddy edit locator and the catalogue script's three-stop assertion also failed on the baseline.
+
+For the Buddy family ledger, share the pattern of one isolated public lookup, citations persisted with the message, an atomic daily quota and confirmation for web-influenced writes. The fleet ledger copy was read-only.
+
 ## 2026-12-14 - v1.12.4 (fix): Buddy chat sees the conversation (chat-agent P16)
 
 Diogo: his agents ignore previous questions. `chatRespond` carried only the new message plus the app snapshot, so "and how much is it?" was answered as a first message.
