@@ -8,7 +8,8 @@ One confident, personalized plan for a day off, weekend, getaway, or vacation.
 - QA evidence: [QA-REPORT.md](./QA-REPORT.md)
 
 PlanBuddy remembers household members and pets, treats allergies and other
-hard constraints as vetoes, grounds itineraries with OpenRouter web search and verified place data, then uses deterministic server-side filtering and least-misery scoring
+hard constraints as vetoes, grounds each itinerary with Google Search through
+Gemini, then uses deterministic server-side filtering and least-misery scoring
 to choose the winner. Every result includes real named stops, Google Maps
 routes, attributed Commons imagery, distances, live weather, clothing and pet
 preparation, operational checks, and a compact fallback. DeepSeek V4 Flash
@@ -27,5 +28,6 @@ npm install
 npm run dev
 ```
 
-PGlite can be used locally without `DATABASE_URL`. Planning requires `OPENROUTER_API_KEY` for public place search; missing or failed search is reported. See
+No external services are required locally: PGlite and a deterministic demo AI
+are used when `DATABASE_URL`, `OPENROUTER_API_KEY`, and `GEMINI_API_KEY` are absent. See
 [.env.example](./.env.example) for production-style configuration.

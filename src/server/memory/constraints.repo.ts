@@ -30,10 +30,11 @@ function toDomain(row: ConstraintRow): Constraint {
   };
 }
 
-export async function listConstraints(userId: string): Promise<Constraint[]> {
+/** Planners and prompts get the default (no web-origin text); screens and the chat snapshot pass includeWeb. */
+export async function listConstraints(userId: string, options: { includeWeb?: boolean } = {}): Promise<Constraint[]> {
   const db = await getDb();
   const { rows } = await db.query<ConstraintRow>(
-    "SELECT * FROM constraints WHERE user_id = $1 ORDER BY created_at DESC",
+    `SELECT * FROM constraints WHERE user_id = $1 ${options.includeWeb ? "" : "AND source <> 'web'"} ORDER BY created_at DESC`,
     [userId]
   );
   return rows.map(toDomain);

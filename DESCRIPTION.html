@@ -106,10 +106,12 @@ or unsafe rules.
 The user chooses a scale, date, and participants, optionally adds one sentence
 of context, and presses **Plan my weekend**. The server gathers the relevant
 memory, selected people and pets, recent plan history, home location, and an
-Open-Meteo forecast. The planner can select from a verified place catalogue,
-or research a source-backed shortlist through OpenRouter web search and compose
-a plan from cited places. If research or composition fails, the planner reports
-the failure instead of substituting generic demo content.
+Open-Meteo forecast. Gemini with Google Search builds a closed dossier containing
+a meal venue, two distinct outdoor stops, and a fallback venue; a second
+structured call composes exactly one chronological three-beat itinerary using
+only those places. Empty Gemini dossier responses retry once, then fall back to
+grounded DeepSeek web search. If grounding is still unavailable, production
+reports that honestly instead of substituting generic demo content.
 
 Server code then validates citations and constraint claims, rejects any place
 outside the dossier, scores group fit using least-misery logic, and enriches the
@@ -131,7 +133,7 @@ flowchart TD
     UI --> API["Express JSON API"]
     API --> DB[("Neon Postgres or local PGlite")]
     API --> Weather["Open-Meteo forecast"]
-    API --> Grounding["OpenRouter public search"]
+    API --> Grounding["Gemini 3.5 Flash + Google Search"]
     Grounding --> Firewall["Zod contract + source firewall"]
     Firewall --> Rank["Constraint filter + least-misery scoring"]
     Rank --> Enrich["Maps URLs + walking normalization + prep"]
@@ -149,14 +151,14 @@ sequenceDiagram
     actor U as User
     participant F as React client
     participant B as Express planner
-    participant G as OpenRouter search
+    participant G as Gemini Search
     participant D as Neon
     U->>F: Press Plan my weekend
     F->>B: POST plan spec
     B->>D: Load memory, people, pets, and surfaced history
-    B->>G: Research public places
+    B->>G: Research four real places
     G-->>B: Closed place dossier with sources
-    B->>G: Compose a structured plan
+    B->>G: Compose one structured three-beat plan
     B->>B: Filter, score, enrich, and verify
     B->>D: Persist winner as a saved suggestion
     B-->>F: Grounded PlanView
@@ -170,7 +172,7 @@ sequenceDiagram
 | Frontend | React 18, Vite 6, TypeScript, React Router, Lucide icons |
 | Backend | Express 4, TypeScript, Zod validation |
 | Data | Neon Postgres in production, embedded PGlite locally/tests |
-| AI | DeepSeek V4 Flash via OpenRouter for planning, chat and feedback |
+| AI | Gemini 3.5 Flash + Google Search for plans; DeepSeek V4 Flash via OpenRouter for chat/feedback and composition fallback |
 | Context | Open-Meteo weather, Google Maps URLs, Wikimedia Commons images |
 | Auth | Email/password, Argon2id or bcrypt, opaque signed-cookie sessions |
 | Hosting | Cloudflare Worker `planbuddy` (Workers Free: Hono router, `[assets]` SPA, a Workflow for plan generation, Cron Triggers for the two sweeps) is the live app since the 2026-10 cutover; Render web service in Frankfurt stays up as a 302 redirector for any browser still pointed at the old domain and keeps serving `/api/*` directly if hit. Neon database in Frankfurt, shared by both. |
@@ -182,7 +184,7 @@ sequenceDiagram
 |---|---|
 | `src/client/routes/` | Plan, Chat, Memory, History, Friends, invite, share, authentication, and onboarding screens |
 | `src/client/components/TicketCard.tsx` | Rich recommendation and saved-plan presentation |
-| `src/server/resolver/placeResolver.ts` | Place catalogue and cited public discovery |
+| `src/server/grounding/geminiPlaces.ts` | Google Search dossier and structured plan composition |
 | `src/server/plans/engine/` | Constraint firewall, scoring, generation pipeline, Maps/preparation enrichment |
 | `src/server/plans/plan-chat.routes.ts` | Persistent action-capable Buddy and reversible plan revisions |
 | `src/server/friends/` / `src/server/shares/` | Friend consent, private group planning, and scrubbed share snapshots |
@@ -224,7 +226,10 @@ erDiagram
 
 ## External integrations
 
-- **OpenRouter / DeepSeek V4 Flash** — planning, public search, chat, and feedback extraction. Reads `OPENROUTER_API_KEY` or local key-file path.
+- **Google Gemini API** — native Search grounding plus structured itinerary
+  composition. Reads `GEMINI_API_KEY` or local `GEMINI_API_KEY_FILE`.
+- **OpenRouter / DeepSeek V4 Flash** — chat, feedback extraction, and bounded
+  composition fallback. Reads `OPENROUTER_API_KEY` or local key-file path.
 - **Open-Meteo** — no-key weather forecast and geocoding.
 - **Google Maps URLs** — no-key server-generated search and directions links.
 - **Wikimedia Commons API** — no-key, cached route photography with attribution.

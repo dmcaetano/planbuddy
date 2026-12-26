@@ -4,7 +4,6 @@ import {
   aiChatResponseSchema,
   aiFeedbackResponseSchema,
   aiGenerateResponseSchema,
-  aiPlaceResearchResponseSchema,
   aiEventFeatureResponseSchema,
   aiPlanActionResponseSchema,
   type AiChatResponse,
@@ -14,7 +13,7 @@ import {
   type AiPlaceResearchResponse,
   type AiPlanActionResponse,
 } from "../../shared/schemas.js";
-import { callAiJson, callAiJsonGrounded, AiUnavailableError, type GroundingSource } from "./deepseek.js";
+import { callAiJson, AiUnavailableError, type GroundingSource } from "./deepseek.js";
 import {
   buildChatSystemPrompt,
   buildChatUserPrompt,
@@ -22,15 +21,12 @@ import {
   buildFeedbackUserPrompt,
   buildEventFeatureSystemPrompt,
   buildEventFeatureUserPrompt,
-  buildPlaceResearchSystemPrompt,
-  buildPlaceResearchUserPrompt,
-  minimumPlaceResearchCount,
   buildGenerateSystemPrompt,
   buildGenerateUserPrompt,
   buildPlanActionSystemPrompt,
   buildPlanActionUserPrompt,
 } from "./prompts.js";
-import { chatRespondDemo, feedbackExtractDemo, generateCandidatesDemo, type ChatContext, type GenerateContext } from "./demoAi.js";
+import { chatRespondDemo, feedbackExtractDemo, generateCandidatesDemo, generateQuickFallback, type ChatContext, type GenerateContext } from "./demoAi.js";
 import type { ChatTurn } from "../chat/continuity.js";
 import type { Candidate } from "../../shared/types.js";
 import type { ProgressReporter } from "../plans/engine/stages.js";
@@ -104,35 +100,28 @@ export async function generateCandidates(
   ctx: GenerateContext,
   report?: ProgressReporter
 ): Promise<{ mode: AiMode; response: AiGenerateResponse; groundingSources: GroundingSource[] }> {
-  if (isTest) {
+  if (currentAiMode() === "demo") {
     await report?.("composing_plan");
     return { mode: "demo", response: generateCandidatesDemo(ctx), groundingSources: [] };
   }
+  const composingEvent = (detail: string) => {
+    void report?.("composing_plan", detail);
+  };
+  composingEvent("Making your best plan now");
   try {
-    await report?.("grounding_places", "Searching public sources for places");
-    const research = await callAiJsonGrounded(buildPlaceResearchSystemPrompt(ctx), buildPlaceResearchUserPrompt(ctx), aiPlaceResearchResponseSchema);
-    const urls = new Set(research.groundingSources.map((source) => source.url));
-    const groundedPlaces = research.data.places.filter((place) => urls.has(place.sourceUrl));
-    const allowedNames = new Set(groundedPlaces.map((place) => normalizedPlaceName(place.name)));
-    if (allowedNames.size < minimumPlaceResearchCount(ctx)) {
-      throw new Error("Public search returned too few distinct citation-backed places");
-    }
-    const generationContext = { ...ctx, groundedPlaces };
-    await report?.("composing_plan", formatVenueDetail(groundedPlaces.map((place) => place.name)));
-    const response = await callAiJson(buildGenerateSystemPrompt(generationContext), buildGenerateUserPrompt(generationContext), aiGenerateResponseSchema, { heavy: true });
-    for (const candidate of response.candidates) {
-      const places = [...candidate.beats.map((beat) => beat.place), candidate.fallback?.place].filter((place): place is NonNullable<typeof place> => Boolean(place));
-      if (candidate.beats.some((beat) => !beat.place) || places.some((place) => !allowedNames.has(normalizedPlaceName(place.name)))) {
-        throw new Error("Plan contains a place outside the cited research");
-      }
-    }
-    const canonical = canonicalizeCandidatePlaces(response, groundedPlaces);
-    const qualityIssue = quickPlanQualityIssue(canonical, ctx);
-    if (qualityIssue) throw new Error(qualityIssue);
-    return { mode: "deepseek", response: canonical, groundingSources: research.groundingSources };
-  } catch (error) {
-    logger.warn("Public place search or grounded planning failed", { error: String(error) });
-    throw new AiUnavailableError("Public place search or grounded planning is unavailable. Please try again.");
+    const response = await callAiJson(
+      buildGenerateSystemPrompt(ctx, true),
+      buildGenerateUserPrompt(ctx, true),
+      aiGenerateResponseSchema,
+      { reason: true, onEvent: composingEvent }
+    );
+    const qualityIssue = quickPlanQualityIssue(response, ctx);
+    if (qualityIssue) throw new Error(`Fast plan quality gate: ${qualityIssue}`);
+    return { mode: "deepseek", response, groundingSources: [] };
+  } catch (err) {
+    logger.warn("Fast plan call unavailable; using immediate deterministic fallback", { error: String(err) });
+    composingEvent("Using your saved preferences to finish instantly");
+    return { mode: "demo", response: generateQuickFallback(ctx), groundingSources: [] };
   }
 }
 

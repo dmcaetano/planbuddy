@@ -23,6 +23,7 @@ const envSchema = z.object({
   AI_FAST_TIMEOUT_MS: z.coerce.number().int().min(5000).max(30000).default(25000),
   // Grounded web-search and full plan-composition DeepSeek calls carry much
   // larger reasoning+content token budgets than chat/feedback JSON and need
+  // real wall-clock headroom to finish, especially as a Gemini fallback.
   // Generation runs as a background job with no HTTP deadline; the only hard
   // ceiling is the 10-minute interrupted-job sweep. DeepSeek with live web
   // search under provider load routinely needs >90s, so give it real room:

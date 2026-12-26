@@ -1,12 +1,8 @@
 # PlanBuddy — Log
 
-## 2026-12-26 - v1.13.0 (workspace patch): web search
+## 2026-12-26 - v1.13.1 (fix): web search review fixes
 
-Removed Gemini grounding and request-time Overpass discovery. OpenRouter Parallel supplies public place research, with existing catalogue checks retained. Buddy selects a public query in its first model call and makes at most one lookup per message. Both chat views show progress, saved sources, and confirmation for changes proposed after web material enters the conversation. Migration `0019_chat_web.sql` adds citations, a 15-per-user UTC-day quota, and one-time action proposals. `WEB_SEARCH_ENABLED=false` turns off chat search. The 390 px check used a mocked response. The workspace had no OpenRouter key for the live searches or the engine comparison.
-
-Verification covered the 390 px chat and dock, streamed search and stored sources, planning failures, typecheck, lint, build and the Worker dry run. Vitest passed 452 tests and reproduced the baseline Buddy Contract failure. Three of four existing Playwright journeys passed. The Buddy edit locator and the catalogue script's three-stop assertion also failed on the baseline.
-
-For the Buddy family ledger, share the pattern of one isolated public lookup, citations persisted with the message, an atomic daily quota and confirmation for web-influenced writes. The fleet ledger copy was read-only.
+Buddy chat web search only. The one-click plan is back exactly as on main (one fast model call, `quickPlanQualityIssue`, `generateQuickFallback`); `git diff origin/main` shows no change in `src/server/plans`, `resolver` or the plan prompts. Dead Gemini code stays removed: `geminiPlaces.ts` (only reached from a commented-out block and its own test), the `GEMINI_*`/`GROUNDING_MODEL_ID` env keys and the render.yaml key. Search queries now have private parts removed instead of being refused (`sanitizeSearchQuery`); source links keep their query string and lose only the hash and utm_/fbclid/gclid; search timeout is 20 s; after a web answer a preference is saved only when its words were typed by the user, and anything confirmed from a web turn is stored with source `web` (migration `0020_web_origin.sql`) and left out of planner and prompt reads. `scripts/live-search-check.ts` runs 4 questions against the real provider with no database (needs `OPENROUTER_KEY_FILE`; not run here, no key on this machine). Migrations `0019` and `0020` must be applied before the Worker is deployed.
 
 ## 2026-12-14 - v1.12.4 (fix): Buddy chat sees the conversation (chat-agent P16)
 

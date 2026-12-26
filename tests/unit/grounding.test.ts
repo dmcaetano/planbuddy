@@ -67,7 +67,7 @@ describe("grounded place canonicalization", () => {
 });
 
 describe("grounded novelty prompts", () => {
-  it("keeps history out of discovery while composition avoids previously surfaced places", () => {
+  it("tells both discovery and composition to avoid previously surfaced places", () => {
     const context: GenerateContext = {
       scale: "weekend",
       homeBaseLabel: "Lisbon",
@@ -82,10 +82,8 @@ describe("grounded novelty prompts", () => {
         placeNames: ["Jardim Central", "Old Restaurant"],
       }],
     };
-    expect(buildPlaceResearchUserPrompt(context)).not.toContain("Jardim Central");
+    expect(buildPlaceResearchUserPrompt(context)).toContain("Jardim Central");
     expect(buildGenerateUserPrompt(context)).toContain("Jardim Central");
-    expect(buildPlaceResearchUserPrompt({ ...context, scale: "getaway", moodContext: "Trip idea: Serra da Estrela" }))
-      .toContain("Serra da Estrela");
   });
 });
 

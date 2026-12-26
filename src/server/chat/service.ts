@@ -8,7 +8,7 @@
 import { getDb, withPooledDb } from "../db/client.js";
 import { newId } from "../db/id.js";
 import { aiAppActionSchema } from "../../shared/schemas.js";
-import { isExplicitSearch, validateSearchQuery, searchWeb } from "./webSearch.js";
+import { fold, isExplicitSearch, sanitizeSearchQuery, searchWeb } from "./webSearch.js";
 import { otherBuddiesBlock } from "../omni/hub.js";
 import { HttpError } from "../http.js";
 import { MAX_MESSAGES_PER_SESSION, addMessage, endSession, getOrCreateOpenSession, getSession, listMessages } from "./repo.js";
@@ -178,15 +178,16 @@ async function postChatMessageInner(userId: string, sessionId: string, content: 
   const first = await chatRespond(context);
   const appQuestion = /\b(?:my|our|meu|minha|meus|minhas|nosso|nossa)\b.{0,80}\b(?:plan\w*|people|circle|settings|preferences|tastes|plano\w*|pessoas|prefer[eê]ncias|dados)\b/i.test(content);
   const explicit = !appQuestion && isExplicitSearch(content);
-  const query = appQuestion ? null : first.response.searchQuery?.trim() || null;
-  // Validate both the current request and the model's rewrite before a public lookup.
-  const blocked = (explicit || !!query) && !validateSearchQuery(content, snapshot);
-  const invalidQuery = !!query && !validateSearchQuery(query, snapshot);
-  const web = query && !blocked && !invalidQuery ? await searchWeb(userId, query, onSearching) : null;
+  const asked = appQuestion ? null : first.response.searchQuery?.trim() || null;
+  // Private parts are removed from the model's rewrite; if nothing public is left there is no search.
+  const query = asked ? sanitizeSearchQuery(asked, snapshot, content) : null;
+  const blocked = !!asked && !query;
+  const invalidQuery = false;
+  const web = query ? await searchWeb(userId, query, onSearching) : null;
   const hasWeb = web?.status === "ok" && !!web.text && web.sources.length > 0;
   const { mode, response } = hasWeb ? await chatRespond({ ...context, webData: web.text }) : first;
   const webInfluenced = hasWeb || savedHistory.some((m) => m.webInfluenced);
-  const automatic = !webInfluenced && !query && !explicit;
+  const automatic = !webInfluenced && !asked && !explicit;
   const appResult = await applyAppActions(userId, automatic ? response.actions : [], content);
   let actionProposal: PostMessageResult["actionProposal"] = null;
   // A web-influenced turn needs approval before any application data changes.
@@ -200,7 +201,7 @@ async function postChatMessageInner(userId: string, sessionId: string, content: 
     actionProposal = { id, actions: response.actions };
   }
   const pt = /[ãõçáéíóú]|\b(?:procura|pesquisa|hoje|qual|onde|quanto|obrigad[oa])\b/i.test(content);
-  const status = blocked || invalidQuery ? (pt ? "Não pesquisei para proteger dados pessoais ou porque a pesquisa é inválida." : "I didn't search because the query may contain personal data or is invalid.") : web?.status === "off" ? (pt ? "A pesquisa na internet está desativada." : "Web search is turned off.") : web?.status === "limit" ? (pt ? "Atingiste o limite diário de pesquisas." : "The daily web search limit has been reached.") : web?.status === "failed" ? (pt ? "Não consegui pesquisar na internet agora." : "I couldn't search the web right now.") : web?.status === "ok" && !hasWeb ? (pt ? "Não encontrei resultados com fontes." : "I found no results with sources.") : explicit && !query ? (pt ? "Não foi possível formular uma pesquisa pública segura." : "I couldn't form a safe public search query.") : "";
+  const status = blocked || invalidQuery ? (pt ? "Não pesquisei: depois de retirar dados pessoais não sobrou nada público para pesquisar." : "I didn't search: after removing personal data nothing public was left to search.") : web?.status === "off" ? (pt ? "A pesquisa na internet está desativada." : "Web search is turned off.") : web?.status === "limit" ? (pt ? "Atingiste o limite diário de pesquisas." : "The daily web search limit has been reached.") : web?.status === "failed" ? (pt ? "Não consegui pesquisar na internet agora." : "I couldn't search the web right now.") : web?.status === "ok" && !hasWeb ? (pt ? "Não encontrei resultados com fontes." : "I found no results with sources.") : explicit && !asked ? (pt ? "Não foi possível formular uma pesquisa pública segura." : "I couldn't form a safe public search query.") : "";
   const safeReply = response.reply
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
     .replace(/<?(?:https?:\/\/|www\.)[^\s<>]+>?/gi, "");
@@ -210,8 +211,10 @@ async function postChatMessageInner(userId: string, sessionId: string, content: 
 
   const memoryUpdates: PostMessageResult["memoryUpdates"] = [];
 
-  for (const extraction of automatic ? response.extractions : []) {
+  for (const extraction of response.extractions) {
     const quoteValid = verifyQuote(content, extraction.quote, extraction.quoteStart, extraction.quoteEnd);
+    // After a web answer (or a search request) a preference is saved only when its own words were typed by the user in this message.
+    if (!automatic && !(quoteValid && typedByUser(content, extraction.text))) continue;
     const participant = extraction.participantName ? await findParticipantByName(userId, extraction.participantName) : null;
 
     if (extraction.kind === "constraint") {
@@ -319,5 +322,14 @@ export async function confirmChatAction(userId: string, proposalId: string) {
   );
   if (!rows[0]) throw new HttpError(404, "Proposal not found or already used");
   const actions = aiAppActionSchema.array().max(8).parse(rows[0].actions);
-  return applyAppActions(userId, actions, rows[0].source_message);
+  // Everything confirmed from a web-influenced turn keeps a web origin so its text never reaches later prompts.
+  return applyAppActions(userId, actions, rows[0].source_message, "web");
+}
+
+/** True when every word of `text` appears, accent-folded, in the message the user typed. */
+export function typedByUser(message: string, text: string): boolean {
+  const words = (v: string) => fold(v).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const typed = new Set(words(message));
+  const needed = words(text);
+  return needed.length > 0 && needed.every((w) => typed.has(w));
 }

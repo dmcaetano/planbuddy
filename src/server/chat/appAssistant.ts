@@ -45,8 +45,8 @@ export async function buildAppSnapshot(userId: string): Promise<string> {
   const [user, people, constraints, tastes, hunches, timeOff, friends, recentPlans, activeJob] = await Promise.all([
     getUserById(userId),
     listParticipants(userId),
-    listConstraints(userId),
-    listTastes(userId),
+    listConstraints(userId, { includeWeb: true }),
+    listTastes(userId, { includeWeb: true }),
     listHunches(userId),
     listTimeOff(userId),
     listFriends(userId),
@@ -83,7 +83,7 @@ function clampKm(value: number | null | undefined, min: number, max: number): nu
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-async function applyOne(userId: string, action: AiAppAction, sourceMessage: string, out: AppActionResult): Promise<void> {
+async function applyOne(userId: string, action: AiAppAction, sourceMessage: string, out: AppActionResult, origin: "chat" | "web" = "chat"): Promise<void> {
   const fail = (reason: string) => {
     out.failed.push(reason);
   };
@@ -129,7 +129,7 @@ async function applyOne(userId: string, action: AiAppAction, sourceMessage: stri
         participantId: who.id,
         text,
         status: "active_unverified",
-        source: "chat",
+        source: origin,
         sourceQuote: sourceMessage.slice(0, 500),
       });
       out.applied.push({ label: `Constraint added: ${text}`, undo: { method: "DELETE", path: `/constraints/${created.id}` } });
@@ -150,7 +150,7 @@ async function applyOne(userId: string, action: AiAppAction, sourceMessage: stri
       if (!text || !action.polarity) return fail("I need the taste and whether it's loved or avoided");
       const who = await resolvePerson(userId, action.personName);
       if ("error" in who) return fail(who.error);
-      const created = await createTaste(userId, { participantId: who.id, text, polarity: action.polarity, source: "stated" });
+      const created = await createTaste(userId, { participantId: who.id, text, polarity: action.polarity, source: origin === "web" ? "web" : "stated" });
       out.applied.push({
         label: `${action.polarity === "love" ? "Loves" : "Avoids"}: ${text}`,
         undo: { method: "DELETE", path: `/tastes/${created.id}` },
@@ -257,11 +257,11 @@ async function applyOne(userId: string, action: AiAppAction, sourceMessage: stri
 }
 
 /** Applies model-requested settings changes. Every id is re-checked against this user's own rows before anything is written. */
-export async function applyAppActions(userId: string, actions: AiAppAction[], sourceMessage: string): Promise<AppActionResult> {
+export async function applyAppActions(userId: string, actions: AiAppAction[], sourceMessage: string, origin: "chat" | "web" = "chat"): Promise<AppActionResult> {
   const out: AppActionResult = { applied: [], failed: [], user: null, planRequest: null };
   for (const action of actions) {
     try {
-      await applyOne(userId, action, sourceMessage, out);
+      await applyOne(userId, action, sourceMessage, out, origin);
     } catch {
       out.failed.push("Something went wrong saving that change");
     }

@@ -177,10 +177,10 @@ export function placeProvenanceView(
   return groundingSources.length > 0
     ? {
         mode: "resolved",
-        note: `Named places are backed by ${groundingSources.length} cited source${groundingSources.length === 1 ? "" : "s"}. Distances remain estimates. Check hours, booking, prices, and pet policy before leaving.`,
+        note: `Named places are backed by ${groundingSources.length} current web source${groundingSources.length === 1 ? "" : "s"}. Maps routes are live; distances remain estimates. Check hours, booking, prices, and pet policy before leaving.`,
       }
     : resolver.mode === "resolved"
-      ? { mode: "resolved", note: "Named places come from the OpenStreetMap catalogue; details may be outdated." }
+      ? { mode: "resolved", note: "Named places are backed by a live place-resolver lookup." }
     : {
         mode: "inspiration",
         note: "Quick-plan mode: named places have live Google Maps links. Confirm current hours, menu, prices, and pet policy before leaving.",
@@ -188,7 +188,7 @@ export function placeProvenanceView(
 }
 
 export interface PipelineResult {
-  aiMode: "deepseek" | "demo";
+  aiMode: "deepseek" | "gemini-grounded" | "demo";
   winner: Candidate | null;
   alternates: Candidate[];
   rejectedCount: number;

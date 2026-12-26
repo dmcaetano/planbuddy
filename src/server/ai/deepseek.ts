@@ -88,8 +88,10 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
   }
 
   const controller = new AbortController();
-  // Grounded search and plan composition need more time than lightweight
-  // chat and feedback calls.
+  // Grounded web-search and full plan-composition calls carry much larger
+  // reasoning+content budgets than chat/feedback JSON and need real
+  // wall-clock headroom, especially when running as the DeepSeek fallback
+  // for a degraded Gemini. Lightweight calls keep the shorter timeout.
   const timeoutMs = options.reason
     ? env.AI_AGENT_TIMEOUT_MS
     : options.fast
@@ -99,7 +101,7 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
       : env.AI_TIMEOUT_MS;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const model = options.webSearch ? "deepseek/deepseek-v4-flash" : options.reason ? agentModelId() : options.fast ? env.FAST_MODEL_ID : env.MODEL_ID;
+    const model = options.reason ? agentModelId() : options.fast ? env.FAST_MODEL_ID : env.MODEL_ID;
     // Candidate generation (composition) is materially larger than
     // chat/feedback JSON. Give the fast model enough room for a cold
     // provider start while retaining a hard upper bound so the deterministic
@@ -113,7 +115,7 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
     // content headroom survives even a "high demand" degraded run.
     // The fast plan role is a latency-bound structured draft: measured 2026-10-05, turning DeepSeek's
     // reasoning fully off answers in ~3 s where "low" effort takes ~5 s and a pinned provider ~10 s.
-    const reasoning = (options.webSearch || options.fast) && model.toLowerCase().includes("deepseek")
+    const reasoning = options.fast && model.toLowerCase().includes("deepseek")
       ? { enabled: false as const }
       : options.webSearch || options.directAnswer || options.fast
         ? { effort: "low" as const, exclude: true }
@@ -135,8 +137,11 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
         reasoning,
         ...(options.webSearch
           ? {
-              // Bounded public search; citations are validated by the caller.
-              plugins: [{ id: "web", engine: "parallel", max_results: 4 }],
+              // DeepSeek currently completes a single injected Exa search far
+              // more reliably than the model-controlled multi-search tool,
+              // which can consume the whole request timeout without a final
+              // answer. Citations use the same standardized annotation shape.
+              plugins: [{ id: "web", engine: "exa", max_results: 5 }],
             }
           : {}),
         // Baidu's FP8 endpoint is the current low-latency, structured-output
@@ -193,16 +198,8 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
       throw new Error("OpenRouter returned no content");
     }
     const groundingSources = (message.annotations ?? [])
-      .flatMap(({ url_citation: citation }) => {
-        if (!citation?.url) return [];
-        try {
-          const url = new URL(citation.url);
-          if (url.protocol !== "https:" || url.username || url.password) return [];
-          return [{ url: citation.url, title: citation.title ?? "Web source" }];
-        } catch {
-          return [];
-        }
-      });
+      .filter((a) => a.type === "url_citation" && a.url_citation?.url)
+      .map((a) => ({ url: a.url_citation!.url!, title: a.url_citation?.title ?? "Web source" }));
     return { content, groundingSources };
   } finally {
     clearTimeout(timeout);

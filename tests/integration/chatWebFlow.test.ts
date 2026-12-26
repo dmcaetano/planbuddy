@@ -37,8 +37,8 @@ describe("chat web decision", () => {
   it("skips app questions and blocks personal explicit requests without proposals", async () => {
     const s = await session(); mocks.replies.push(reply("Oceanarium hours"));
     await post(s, "What are my saved plans today?"); expect(mocks.web).not.toHaveBeenCalled();
-    mocks.replies.push(reply("Oceanarium hours", [{ type: "remove_person", id: "some-id" }]));
-    const result = await post(s, "search the web for my medical diagnosis");
+    mocks.replies.push({ ...reply("alice@example.com", [{ type: "remove_person", id: "some-id" }]) });
+    const result = await post(s, "search the web for alice@example.com");
     expect(mocks.web).not.toHaveBeenCalled(); expect(result.body.actionProposal).toBeNull();
   });
   it.each(["off", "limit", "failed", "ok"])("reuses the first reply for %s without tainting history", async (status) => {
@@ -102,5 +102,25 @@ describe("chat web decision", () => {
       vi.unstubAllGlobals();
       env.OPENROUTER_API_KEY = originalKey;
     }
+  });
+
+  it("after a web answer saves only preferences typed by the user and keeps a web origin for confirmed additions", async () => {
+    const s = await session();
+    const extraction = (text: string, quote: string, start: number) => ({ participantName: null, kind: "taste", text, quote, quoteStart: start, quoteEnd: start + quote.length, polarity: "love", confidence: 0.9 });
+    const message = "I love trilhos, when is the Oceanarium open?";
+    mocks.web.mockResolvedValue({ status: "ok", text: "Open 10-19", sources: [{ title: "Museum", url: "https://museum.example/" }] });
+    mocks.replies.push(reply("Oceanarium hours"), { ...reply(null, [{ type: "add_taste", text: "fado nights", polarity: "love", personName: null }]), extractions: [extraction("trilhos", "trilhos", 7), extraction("wine tasting", "wine tasting", 0)] });
+    const result = await post(s, message);
+    expect(result.body.memoryUpdates).toEqual([{ kind: "taste", text: "trilhos", verified: true }]);
+    const proposalId = result.body.actionProposal.id;
+    expect((await s.agent.post("/api/chat/confirm-action").set("X-PlanBuddy-Client", "1").send({ proposalId })).status).toBe(200);
+    const { getDb } = await import("../../src/server/db/client.js");
+    const { listTastes } = await import("../../src/server/memory/tastes.repo.js");
+    const db = await getDb();
+    const rows = (await db.query<{ text: string; source: string; user_id: string }>("SELECT text, source, user_id FROM tastes WHERE text IN ('fado nights','trilhos') ORDER BY text")).rows;
+    expect(rows.map((r) => [r.text, r.source])).toEqual([["fado nights", "web"], ["trilhos", "stated"]]);
+    const texts = (await listTastes(rows[0].user_id)).map((t) => t.text);
+    expect(texts).toContain("trilhos"); expect(texts).not.toContain("fado nights");
+    expect((await listTastes(rows[0].user_id, { includeWeb: true })).map((t) => t.text)).toContain("fado nights");
   });
 });
