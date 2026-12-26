@@ -1,5 +1,9 @@
 # PlanBuddy — Log
 
+## 2026-12-26 - v1.13.3 (fix): shorter web answers
+
+Real questions with the real model (4 of 4 answered with sources). One answer went over the 1200 characters the app accepts and cost a second call; web answers are now asked to stay under 900.
+
 ## 2026-12-26 - v1.13.2 (fix): confirmed allergies always reach the planner
 
 Entries confirmed after a web answer were stored but left out of planning, so a confirmed allergy was silently ignored. They now count like any other; web-origin text is saved only as a short plain label (80 characters, no links or markup).
