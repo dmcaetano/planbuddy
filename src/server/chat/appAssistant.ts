@@ -45,8 +45,8 @@ export async function buildAppSnapshot(userId: string): Promise<string> {
   const [user, people, constraints, tastes, hunches, timeOff, friends, recentPlans, activeJob] = await Promise.all([
     getUserById(userId),
     listParticipants(userId),
-    listConstraints(userId, { includeWeb: true }),
-    listTastes(userId, { includeWeb: true }),
+    listConstraints(userId),
+    listTastes(userId),
     listHunches(userId),
     listTimeOff(userId),
     listFriends(userId),
@@ -81,6 +81,12 @@ async function resolvePerson(userId: string, name: string | null | undefined): P
 function clampKm(value: number | null | undefined, min: number, max: number): number | null {
   if (value == null || !Number.isFinite(value)) return null;
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+/** Web-derived text the user confirmed is kept as a short plain label: one line, no links or markup, so it cannot carry instructions. */
+export function webLabel(text: string): string | null {
+  const plain = text.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  return plain.length <= 80 && !/https?:|www\.|[<>{}[\]`]/i.test(plain) && plain ? plain : null;
 }
 
 async function applyOne(userId: string, action: AiAppAction, sourceMessage: string, out: AppActionResult, origin: "chat" | "web" = "chat"): Promise<void> {
@@ -121,8 +127,10 @@ async function applyOne(userId: string, action: AiAppAction, sourceMessage: stri
       return;
     }
     case "add_constraint": {
-      const text = action.text?.trim();
-      if (!text) return fail("What should the constraint say?");
+      const raw = action.text?.trim();
+      if (!raw) return fail("What should the constraint say?");
+      const text = origin === "web" ? webLabel(raw) : raw;
+      if (!text) return fail("That text is too long to save from a web answer. Type it in your own words");
       const who = await resolvePerson(userId, action.personName);
       if ("error" in who) return fail(who.error);
       const created = await createConstraint(userId, {
@@ -146,8 +154,10 @@ async function applyOne(userId: string, action: AiAppAction, sourceMessage: stri
       return;
     }
     case "add_taste": {
-      const text = action.text?.trim();
-      if (!text || !action.polarity) return fail("I need the taste and whether it's loved or avoided");
+      const raw = action.text?.trim();
+      if (!raw || !action.polarity) return fail("I need the taste and whether it's loved or avoided");
+      const text = origin === "web" ? webLabel(raw) : raw;
+      if (!text) return fail("That text is too long to save from a web answer. Type it in your own words");
       const who = await resolvePerson(userId, action.personName);
       if ("error" in who) return fail(who.error);
       const created = await createTaste(userId, { participantId: who.id, text, polarity: action.polarity, source: origin === "web" ? "web" : "stated" });

@@ -28,11 +28,11 @@ function toDomain(row: TasteRow): Taste {
   };
 }
 
-/** Planners and prompts get the default (no web-origin text); screens and the chat snapshot pass includeWeb. */
-export async function listTastes(userId: string, options: { includeWeb?: boolean } = {}): Promise<Taste[]> {
+/** Includes entries the user confirmed after a web answer (source web): a confirmed allergy must always reach the planner. */
+export async function listTastes(userId: string): Promise<Taste[]> {
   const db = await getDb();
   const { rows } = await db.query<TasteRow>(
-    `SELECT * FROM tastes WHERE user_id = $1 ${options.includeWeb ? "" : "AND source <> 'web'"} ORDER BY created_at DESC`,
+    "SELECT * FROM tastes WHERE user_id = $1 ORDER BY created_at DESC",
     [userId]
   );
   return rows.map(toDomain);

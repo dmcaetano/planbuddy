@@ -14,7 +14,7 @@ tastesRouter.use(requireAuth);
 tastesRouter.get(
   "/",
   asyncHandler(async (req, res) => {
-    const tastes = await listTastes(req.user!.id, { includeWeb: true });
+    const tastes = await listTastes(req.user!.id);
     res.json({ tastes });
   })
 );

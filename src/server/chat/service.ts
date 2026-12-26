@@ -322,7 +322,7 @@ export async function confirmChatAction(userId: string, proposalId: string) {
   );
   if (!rows[0]) throw new HttpError(404, "Proposal not found or already used");
   const actions = aiAppActionSchema.array().max(8).parse(rows[0].actions);
-  // Everything confirmed from a web-influenced turn keeps a web origin so its text never reaches later prompts.
+  // Everything confirmed from a web-influenced turn is stored with a web origin and only as a short plain label.
   return applyAppActions(userId, actions, rows[0].source_message, "web");
 }
 

@@ -109,7 +109,7 @@ describe("chat web decision", () => {
     const extraction = (text: string, quote: string, start: number) => ({ participantName: null, kind: "taste", text, quote, quoteStart: start, quoteEnd: start + quote.length, polarity: "love", confidence: 0.9 });
     const message = "I love trilhos, when is the Oceanarium open?";
     mocks.web.mockResolvedValue({ status: "ok", text: "Open 10-19", sources: [{ title: "Museum", url: "https://museum.example/" }] });
-    mocks.replies.push(reply("Oceanarium hours"), { ...reply(null, [{ type: "add_taste", text: "fado nights", polarity: "love", personName: null }]), extractions: [extraction("trilhos", "trilhos", 7), extraction("wine tasting", "wine tasting", 0)] });
+    mocks.replies.push(reply("Oceanarium hours"), { ...reply(null, [{ type: "add_taste", text: "fado nights", polarity: "love", personName: null }, { type: "add_constraint", text: "nut allergy", personName: null }, { type: "add_taste", text: "see https://evil.example now", polarity: "love", personName: null }]), extractions: [extraction("trilhos", "trilhos", 7), extraction("wine tasting", "wine tasting", 0)] });
     const result = await post(s, message);
     expect(result.body.memoryUpdates).toEqual([{ kind: "taste", text: "trilhos", verified: true }]);
     const proposalId = result.body.actionProposal.id;
@@ -120,7 +120,10 @@ describe("chat web decision", () => {
     const rows = (await db.query<{ text: string; source: string; user_id: string }>("SELECT text, source, user_id FROM tastes WHERE text IN ('fado nights','trilhos') ORDER BY text")).rows;
     expect(rows.map((r) => [r.text, r.source])).toEqual([["fado nights", "web"], ["trilhos", "stated"]]);
     const texts = (await listTastes(rows[0].user_id)).map((t) => t.text);
-    expect(texts).toContain("trilhos"); expect(texts).not.toContain("fado nights");
-    expect((await listTastes(rows[0].user_id, { includeWeb: true })).map((t) => t.text)).toContain("fado nights");
+    expect(texts).toEqual(expect.arrayContaining(["trilhos", "fado nights"]));
+    expect(texts.join(" ")).not.toContain("evil");
+    const { listActiveConstraints } = await import("../../src/server/memory/constraints.repo.js");
+    // What the planner reads: an allergy confirmed after a web answer is never silently ignored.
+    expect((await listActiveConstraints(rows[0].user_id)).map((c) => c.text)).toContain("nut allergy");
   });
 });

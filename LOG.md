@@ -1,5 +1,9 @@
 # PlanBuddy — Log
 
+## 2026-12-26 - v1.13.2 (fix): confirmed allergies always reach the planner
+
+Entries confirmed after a web answer were stored but left out of planning, so a confirmed allergy was silently ignored. They now count like any other; web-origin text is saved only as a short plain label (80 characters, no links or markup).
+
 ## 2026-12-26 - v1.13.1 (fix): web search review fixes
 
 Buddy chat web search only. The one-click plan is back exactly as on main (one fast model call, `quickPlanQualityIssue`, `generateQuickFallback`); `git diff origin/main` shows no change in `src/server/plans`, `resolver` or the plan prompts. Dead Gemini code stays removed: `geminiPlaces.ts` (only reached from a commented-out block and its own test), the `GEMINI_*`/`GROUNDING_MODEL_ID` env keys and the render.yaml key. Search queries now have private parts removed instead of being refused (`sanitizeSearchQuery`); source links keep their query string and lose only the hash and utm_/fbclid/gclid; search timeout is 20 s; after a web answer a preference is saved only when its words were typed by the user, and anything confirmed from a web turn is stored with source `web` (migration `0020_web_origin.sql`) and left out of planner and prompt reads. `scripts/live-search-check.ts` runs 4 questions against the real provider with no database (needs `OPENROUTER_KEY_FILE`; not run here, no key on this machine). Migrations `0019` and `0020` must be applied before the Worker is deployed.

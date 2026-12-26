@@ -12,7 +12,7 @@ export const tastesRouter = new Hono();
 tastesRouter.use("*", requireAuth);
 
 tastesRouter.get("/", async (c) => {
-  const tastes = await listTastes(c.get("user")!.id, { includeWeb: true });
+  const tastes = await listTastes(c.get("user")!.id);
   return c.json({ tastes });
 });
 

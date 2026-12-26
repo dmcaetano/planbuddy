@@ -8,7 +8,7 @@ export const constraintsRouter = new Hono();
 constraintsRouter.use("*", requireAuth);
 
 constraintsRouter.get("/", async (c) => {
-  const constraints = await listConstraints(c.get("user")!.id, { includeWeb: true });
+  const constraints = await listConstraints(c.get("user")!.id);
   return c.json({ constraints });
 });
 

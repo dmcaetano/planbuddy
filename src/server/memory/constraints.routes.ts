@@ -15,7 +15,7 @@ constraintsRouter.use(requireAuth);
 constraintsRouter.get(
   "/",
   asyncHandler(async (req, res) => {
-    const constraints = await listConstraints(req.user!.id, { includeWeb: true });
+    const constraints = await listConstraints(req.user!.id);
     res.json({ constraints });
   })
 );
