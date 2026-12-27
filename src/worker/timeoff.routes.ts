@@ -70,5 +70,5 @@ timeOffRouter.post("/:id/ideas", aiRateLimiter, async (c) => {
   const userId = c.get("user")!.id;
   const timeOff = await getTimeOff(userId, c.req.param("id"));
   if (!timeOff) return notFoundResponse(c);
-  return c.json({ ideas: await refreshIdeas(userId, timeOff) });
+  return c.json({ ideas: await refreshIdeas(userId, timeOff, (work) => c.executionCtx.waitUntil(work)) });
 });

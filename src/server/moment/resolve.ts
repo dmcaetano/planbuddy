@@ -377,7 +377,8 @@ async function resolveCore(
 export async function resolveMomentForUser(
   userId: string,
   body: { localDateTime: string; kind?: MomentInfo["kind"]; fresh?: boolean },
-  dispatch?: JobDispatch
+  dispatch?: JobDispatch,
+  defer?: (work: Promise<unknown>) => void
 ): Promise<MomentResponse> {
   const response = await resolveCore(userId, body, dispatch);
   if (response.status === "empty_household") return response;
@@ -386,7 +387,7 @@ export async function resolveMomentForUser(
   const localDate = parseLocalDateTime(body.localDateTime)!.date;
   const range = selectNudgeRange(timeOff, localDate, await listLockedTripRanges(userId));
   if (!range) return response;
-  const [ideas, taste] = await Promise.all([ensureIdeas(userId, range), citableTasteFor(userId, range)]);
+  const [ideas, taste] = await Promise.all([ensureIdeas(userId, range, defer), citableTasteFor(userId, range)]);
   const nudge = composeNudge(range, taste, localDate, ideas);
   const lead = response.moment.kind === "weekend" && response.status !== "locked" ? "nudge" : "moment";
   return { ...response, nudge, lead };

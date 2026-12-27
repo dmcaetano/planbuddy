@@ -2,7 +2,6 @@ import { getDb } from "../db/client.js";
 import { stringifyJsonForDb } from "../db/json.js";
 import { logger } from "../logger.js";
 import { isTest } from "../env.js";
-import fs from "node:fs/promises";
 
 export interface ResolvedVenue {
   id: string;
@@ -195,8 +194,8 @@ export async function readLisbonBootstrap(lat: number, lng: number): Promise<Res
   if (!isLisbonArea(lat, lng)) return [];
   if (lisbonBootstrap) return lisbonBootstrap;
   try {
-    const raw = await fs.readFile(new URL("./data/lisbon-catalog.json", import.meta.url), "utf8");
-    lisbonBootstrap = parsePayload(raw);
+    const { default: catalogue } = await import("./data/lisbon-catalog.json", { with: { type: "json" } });
+    lisbonBootstrap = catalogue as ResolvedVenue[];
     return lisbonBootstrap;
   } catch (error) {
     logger.warn("Bundled Lisbon place catalogue unavailable", { error: String(error) });
@@ -287,6 +286,31 @@ export async function warmPlaceCatalog(lat: number, lng: number, radiusKm: numbe
     return;
   }
   await refreshCatalog(key, lat, lng, radiusKm);
+}
+
+/** Snapshot an existing cache row without decoding it in the workflow isolate. */
+export async function snapshotPlaceCatalogue(key: string, lat: number, lng: number, radiusKm: number): Promise<boolean> {
+  const radius = radiusKm <= 60 ? 60 : radiusKm;
+  const db = await getDb();
+  const { rows } = await db.query(
+    `INSERT INTO place_catalog_cache (cache_key, center_lat, center_lng, radius_km, payload)
+     SELECT $1, center_lat, center_lng, radius_km, payload
+     FROM place_catalog_cache
+     WHERE cache_key = $2 AND jsonb_array_length(payload) >= $3
+       AND fetched_at > now() - interval '7 days'
+     ON CONFLICT (cache_key) DO UPDATE SET cache_key = EXCLUDED.cache_key
+     RETURNING cache_key`,
+    [key, cacheKey(lat, lng, radius), MIN_USEFUL_VENUES]
+  );
+  return rows.length > 0;
+}
+
+/** The save step removes its snapshot transactionally; sweep any left by interrupted workflows. */
+export async function sweepWorkflowCatalogues(): Promise<void> {
+  const db = await getDb();
+  await db.query(
+    "DELETE FROM place_catalog_cache WHERE cache_key LIKE 'workflow:%' AND fetched_at < now() - interval '1 day'"
+  );
 }
 
 export interface LivePlaceSearch {

@@ -132,6 +132,14 @@ const defaultDeps: CatalogSelectionDeps = {
   pick: pickRouteWithModel,
 };
 
+/** Run only the model selection. Composition and deterministic fallback happen separately. */
+export async function selectCatalogModelPick(ctx: GenerateContext, venues: ResolvedVenue[], report?: ProgressReporter): Promise<RoutePick | null> {
+  if (!defaultDeps.modelAvailable()) return null;
+  const shortlist = buildCatalogShortlist(ctx, venues);
+  await report?.("composing_plan", `Weighing ${shortlist.meals.length} restaurants near you`);
+  return pickRouteWithModel(ctx, shortlist);
+}
+
 /** Model-chosen route when available and valid, otherwise the deterministic catalogue route. */
 export async function selectCatalogMatch(
   ctx: GenerateContext,
@@ -147,9 +155,15 @@ export async function selectCatalogMatch(
       if (shortlist.meals.length > 0) {
         await report?.("composing_plan", `Weighing ${shortlist.meals.length} ${mealKind(ctx) === "a meal" ? "restaurants" : `${mealKind(ctx)} spots`} near you`);
       }
-      const pick = await deps.pick(ctx, shortlist, venues, (detail) => {
-        void report?.("composing_plan", detail);
-      });
+      let progress = Promise.resolve();
+      let pick: RoutePick | null;
+      try {
+        pick = await deps.pick(ctx, shortlist, venues, (detail) => {
+          progress = progress.then(async () => { await report?.("composing_plan", detail); }).catch(() => {});
+        });
+      } finally {
+        await progress;
+      }
       const match = pick
         ? buildCandidateFromPicks(ctx, venues, pick, { title: pick.title, rationale: pick.why })
         : null;

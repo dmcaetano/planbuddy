@@ -13,3 +13,5 @@ export class WorkflowEntrypoint<Env = unknown, Params = unknown> {
     throw new Error("WorkflowEntrypoint.run() stub: not runnable outside the real Workers runtime");
   }
 }
+
+export function waitUntil(_promise: Promise<unknown>): void {}

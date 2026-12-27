@@ -19,7 +19,10 @@ import { enrichCandidate } from "./enrich.js";
 import { HttpError } from "../../http.js";
 import type { AiCandidate } from "../../../shared/schemas.js";
 import type { ProgressReporter } from "./stages.js";
-import { selectCatalogMatch } from "./catalogModelPicker.js";
+import { buildCandidateFromPicks, buildCatalogCandidateWithMatch } from "./catalogPlanner.js";
+import { generateQuickFallback } from "../../ai/demoAi.js";
+import { withAiUsage } from "../../ai/usage.js";
+import { selectCatalogMatch, type RoutePick } from "./catalogModelPicker.js";
 import { retimeBeatsForMoment } from "../../moment/retime.js";
 import { setSpecReasonParts } from "../specs.repo.js";
 import { momentLabel } from "../../../shared/moment.js";
@@ -40,7 +43,7 @@ export interface PlanContext {
   privateMemoryFactIds: Set<string>;
 }
 
-export async function gatherPlanContext(userId: string, spec: PlanSpec, report?: ProgressReporter): Promise<PlanContext> {
+export async function gatherPlanContext(userId: string, spec: PlanSpec, report?: ProgressReporter, deferCatalogue = false): Promise<PlanContext> {
   await report?.("loading_memory");
   const [authorizedParticipants, user] = await Promise.all([
     listAuthorizedPlanningParticipants(userId),
@@ -113,9 +116,9 @@ export async function gatherPlanContext(userId: string, spec: PlanSpec, report?:
           unavailable: true,
         };
 
-  await report?.("grounding_places");
+  if (!deferCatalogue) await report?.("grounding_places");
   const resolver: PlaceResolverResult =
-    user?.homeBaseLat != null && user?.homeBaseLng != null && !isTripScale(spec.scale)
+    !deferCatalogue && user?.homeBaseLat != null && user?.homeBaseLng != null && !isTripScale(spec.scale)
       ? await resolvePlaces(user.homeBaseLat, user.homeBaseLng, spec.radiusKm)
       : { mode: "inspiration", venues: [] };
 
@@ -442,17 +445,9 @@ function applyEditPreservation(candidate: AiCandidate, edit: PlanEditDirective):
   return candidate;
 }
 
-export async function runGeneration(
-  userId: string,
-  spec: PlanSpec,
-  batchIndex: number,
-  edit?: PlanEditDirective,
-  report?: ProgressReporter
-): Promise<PipelineResult> {
-  const context = await gatherPlanContext(userId, spec, report);
-  const { selectedParticipants, scopedConstraints, scopedTastes, scopedHunches, weather, resolver, knownFacts } =
-    context;
-
+export async function prepareGeneration(userId: string, spec: PlanSpec, batchIndex: number, edit?: PlanEditDirective, report?: ProgressReporter, deferCatalogue = false) {
+  const context = await gatherPlanContext(userId, spec, report, deferCatalogue);
+  const { selectedParticipants, scopedConstraints, scopedTastes, scopedHunches, weather } = context;
   const recentPlans = await lastSurfacedPlans(userId, 100);
   const recentSuggestions = recentPlans.map((plan) => ({
     title: plan.title,
@@ -536,9 +531,22 @@ export async function runGeneration(
       : undefined,
   };
 
+  return { userId, spec, edit, context, recentPlans: recentPlans.map((plan) => ({ title: plan.title, category: plan.category, placeNames: plan.beats.map((beat) => beat.place?.name).filter((name): name is string => Boolean(name)) })), genCtx };
+}
+export type PreparedGeneration = Awaited<ReturnType<typeof prepareGeneration>>;
+export type JsonPreparedGeneration = Omit<PreparedGeneration, "context"> & { context: Omit<PlanContext, "knownFacts" | "privateMemoryFactIds"> & { knownFacts: [string, string][]; privateMemoryFactIds: string[] } };
+export function serializeGeneration(p: PreparedGeneration): JsonPreparedGeneration {
+  return { ...p, context: { ...p.context, knownFacts: [...p.context.knownFacts], privateMemoryFactIds: [...p.context.privateMemoryFactIds] } };
+}
+export function restoreGeneration(p: JsonPreparedGeneration): PreparedGeneration {
+  return { ...p, context: { ...p.context, resolver: { ...p.context.resolver }, knownFacts: new Map(p.context.knownFacts), privateMemoryFactIds: new Set(p.context.privateMemoryFactIds) } };
+}
+export async function generateDraft(prepared: PreparedGeneration, report?: ProgressReporter, modelPick?: RoutePick | null) {
+  const { genCtx, context, edit, spec } = prepared;
+  const { resolver } = context;
   const cachedLocalEdit = edit ? buildDeterministicEdit(edit) : null;
   const catalogMatch = !edit && !isTripScale(spec.scale) && resolver.mode === "resolved"
-    ? await selectCatalogMatch(genCtx, resolver.venues, report)
+    ? modelPick === undefined ? await selectCatalogMatch(genCtx, resolver.venues, report) : (modelPick ? buildCandidateFromPicks(genCtx, resolver.venues, modelPick, { title: modelPick.title, rationale: modelPick.why }) : null) ?? buildCatalogCandidateWithMatch(genCtx, resolver.venues)
     : null;
   const catalogCandidate = catalogMatch?.candidate ?? null;
   // The cached-swap path never touches grounding_places (already stamped
@@ -555,7 +563,7 @@ export async function runGeneration(
   } else if (cachedLocalEdit) {
     await report?.("composing_plan", "Applying the smallest change while preserving the route");
   }
-  const { mode, response, groundingSources } = catalogCandidate
+  const generated = catalogCandidate
     ? {
         mode: "demo" as const,
         response: { candidates: [catalogCandidate] },
@@ -569,6 +577,21 @@ export async function runGeneration(
     : cachedLocalEdit
     ? { mode: "demo" as const, response: { candidates: [cachedLocalEdit] }, groundingSources: [] }
     : await generateCandidates(genCtx, report);
+  return { catalogMatch, catalogCandidate, ...generated };
+}
+export type GenerationDraft = Awaited<ReturnType<typeof generateDraft>>;
+export function deterministicDraft(prepared: PreparedGeneration): GenerationDraft {
+  const { context, genCtx, edit, spec } = prepared;
+  const catalogMatch = !edit && !isTripScale(spec.scale) && context.resolver.mode === "resolved"
+    ? buildCatalogCandidateWithMatch(genCtx, context.resolver.venues) : null;
+  const catalogCandidate = catalogMatch?.candidate ?? null;
+  const candidate = catalogCandidate ?? (edit ? buildDeterministicEdit(edit) : null);
+  return { catalogMatch, catalogCandidate, mode: "demo", response: candidate ? { candidates: [candidate] } : generateQuickFallback(genCtx), groundingSources: candidate ? [...candidate.beats.flatMap(beat => beat.place ? [{ url: beat.place.sourceUrl, title: beat.place.sourceLabel }] : []), ...(candidate.fallback?.place ? [{ url: candidate.fallback.place.sourceUrl, title: candidate.fallback.place.sourceLabel }] : [])] : [] };
+}
+export async function scoreGeneration(prepared: PreparedGeneration, draft: GenerationDraft, report?: ProgressReporter, resolvedVenueIds?: string[]) {
+  const { context, edit, spec, userId, recentPlans } = prepared;
+  const { selectedParticipants, scopedConstraints, scopedTastes, scopedHunches, weather, resolver, knownFacts } = context;
+  const { mode, response, groundingSources, catalogCandidate, catalogMatch } = draft;
   const originalSources = edit
     ? [
         ...edit.originalCandidate.beats.flatMap((beat) => beat.place ? [{ url: beat.place.sourceUrl, title: beat.place.sourceLabel }] : []),
@@ -611,7 +634,7 @@ export async function runGeneration(
     activeConstraints: scopedConstraints.map((c) => ({ id: c.id, text: c.text })),
     knownFacts,
     resolverMode: resolver.mode,
-    resolvedVenueIds: resolver.venues.map((venue) => venue.id),
+    resolvedVenueIds: resolvedVenueIds ?? resolver.venues.map((venue) => venue.id),
     groundedSourceUrls: context.groundingSources.map((source) => source.url),
     radiusKm: spec.radiusKm,
     isTripScale: isTripScale(spec.scale),
@@ -626,7 +649,7 @@ export async function runGeneration(
   const recentSummaries = recentPlans.map((p) => ({
     title: p.title,
     category: p.category,
-    placeNames: p.beats.map((beat) => beat.place?.name).filter((name): name is string => Boolean(name)),
+    placeNames: p.placeNames,
   }));
   await report?.("validating_scoring", "Scoring for the whole group");
   const ranked: ScoredCandidate[] = scoreCandidates(kept, memories, weather, spec.radiusKm, recentSummaries);
@@ -647,6 +670,14 @@ export async function runGeneration(
   );
   await report?.("enriching_saving", "Adding weather, wardrobe and checklists");
 
+  return { mode, catalogCandidate, catalogMatch, ranked, enrichedRanked, rejected, groundingSources: context.groundingSources };
+}
+export type ScoredGeneration = Awaited<ReturnType<typeof scoreGeneration>>;
+export async function saveGeneration(prepared: PreparedGeneration, scored: ScoredGeneration, report?: ProgressReporter): Promise<PipelineResult> {
+  const { context, edit, spec, userId } = prepared;
+  const { selectedParticipants, scopedTastes } = context;
+  const { mode, catalogCandidate, catalogMatch, ranked, enrichedRanked, rejected } = scored;
+  context.groundingSources = scored.groundingSources;
   const inserts: CandidateInsert[] = [
     ...enrichedRanked.map((sc, idx) => ({
       payload: sc.candidate,
@@ -759,4 +790,11 @@ export async function runGeneration(
     deadEndReasons: [],
     context,
   };
+}
+
+export async function runGeneration(userId: string, spec: PlanSpec, batchIndex: number, edit?: PlanEditDirective, report?: ProgressReporter): Promise<PipelineResult> {
+  const prepared = await prepareGeneration(userId, spec, batchIndex, edit, report);
+  const draft = await withAiUsage(userId, "plan", () => generateDraft(prepared, report));
+  const scored = await scoreGeneration(prepared, draft, report);
+  return saveGeneration(prepared, scored, report);
 }

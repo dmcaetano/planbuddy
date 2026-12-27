@@ -1,3 +1,4 @@
+import { withAiUsage } from "../server/ai/usage.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { candidateReactionSchema, planSpecCreateSchema, notThisSchema } from "../shared/schemas.js";
@@ -200,7 +201,7 @@ planSpecsRouter.post("/:id/react", aiRateLimiter, async (c) => {
   if (!spec) return notFoundResponse(c);
   const candidate = await getCandidate(body.candidateId);
   if (!candidate || candidate.planSpecId !== spec.id) return notFoundResponse(c);
-  const reaction = await applyCandidateReaction(userId, candidate, body.reaction);
+  const reaction = await withAiUsage(userId, "memory", () => applyCandidateReaction(userId, candidate, body.reaction), promise => c.executionCtx.waitUntil(promise));
   return c.json({
     reaction,
     learned: reaction.reaction === "love" ? { summary: reaction.featureSummary, features: reaction.features } : null,

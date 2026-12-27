@@ -15,6 +15,7 @@ export interface DbClient {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<QueryResult<T>>;
   kind: "postgres" | "pglite";
   close(): Promise<void>;
+  transaction?<T>(fn: (db: DbClient) => Promise<T>): Promise<T>;
 }
 
 let dbPromise: Promise<DbClient> | null = null;
@@ -73,6 +74,26 @@ function neonConnectionString(): string {
 // Pool never outlives the single async call tree that created it, so it is
 // never touched from a different request/step's I/O context.
 const poolContext = new AsyncLocalStorage<Pool>();
+const transactionContext = new AsyncLocalStorage<DbClient>();
+
+export async function withTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (transactionContext.getStore()) return fn();
+  if (env.DATABASE_URL) {
+    return withPooledDb(async () => {
+      const client = await poolContext.getStore()!.connect();
+      const db: DbClient = { kind: "postgres", query: async <R>(text: string, params?: unknown[]) => ({ rows: (await client.query(text, params ?? [])).rows as R[] }), close: async () => {} };
+      try {
+        await client.query("BEGIN");
+        const result = await transactionContext.run(db, fn);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) { await client.query("ROLLBACK"); throw error; }
+      finally { client.release(); }
+    });
+  }
+  const db = await getDb();
+  return db.transaction!(async (tx) => transactionContext.run(tx, fn));
+}
 
 /**
  * Runs `fn` with every getDb()-backed query inside it sharing ONE Neon
@@ -143,6 +164,9 @@ async function createPglite(): Promise<DbClient> {
       const result = await pglite.query(text, toPgliteParams(params));
       return { rows: result.rows as T[] };
     },
+    async transaction<T>(fn: (db: DbClient) => Promise<T>) {
+      return pglite.transaction(async (tx) => fn({ kind: "pglite", query: async <R>(text: string, params?: unknown[]) => ({ rows: (await tx.query(text, toPgliteParams(params))).rows as R[] }), close: async () => {} }));
+    },
     async close() {
       await pglite.close();
     },
@@ -150,6 +174,8 @@ async function createPglite(): Promise<DbClient> {
 }
 
 export function getDb(): Promise<DbClient> {
+  const transaction = transactionContext.getStore();
+  if (transaction) return Promise.resolve(transaction);
   // Postgres (Neon Pool): never cached across calls — see createNeonPool's
   // comment above for why a cached Pool breaks on the second request in a
   // Worker. PGlite (embedded, test/dev only): cached, since it is a

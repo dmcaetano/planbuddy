@@ -1,3 +1,4 @@
+import { recordAiUsage } from "../ai/usage.js";
 import { getDb } from "../db/client.js";
 import { env } from "../env.js";
 import type { ChatMessage } from "../../shared/types.js";
@@ -113,6 +114,7 @@ export async function searchWeb(userId: string, query: string, onStart?: () => v
         headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model: "deepseek/deepseek-v4-flash",
+          usage: { include: true },
           messages: [{ role: "user", content: query }],
           reasoning: { enabled: false },
           plugins: [{ id: "web", engine: "parallel", max_results: 4 }],
@@ -121,6 +123,7 @@ export async function searchWeb(userId: string, query: string, onStart?: () => v
       });
       if (!res.ok) throw new Error("search unavailable");
       const data = await res.json() as { choices?: { message?: { content?: string; annotations?: unknown[] } }[] };
+      recordAiUsage(data, "deepseek/deepseek-v4-flash", "web_search");
       const message = data.choices?.[0]?.message;
       return { text: typeof message?.content === "string" ? message.content.slice(0, 8000) : "", sources: cleanSources(message?.annotations), status: "ok" };
     } finally { clearTimeout(timer); }

@@ -1,3 +1,4 @@
+import { withAiUsage } from "../ai/usage.js";
 import { Router } from "express";
 import { asyncHandler, notFound, validateBody } from "../http.js";
 import { requireAuth } from "../auth/middleware.js";
@@ -44,7 +45,7 @@ historyRouter.get(
 historyRouter.post(
   "/:planId/feedback",
   validateBody(feedbackCreateSchema),
-  asyncHandler(async (req, res) => {
+  asyncHandler(async (req, res) => withAiUsage(req.user!.id, "memory", async () => {
     const plan = await getPlan(req.user!.id, req.params.planId);
     if (!plan) throw notFound();
     const reaction: Reaction = req.body.reaction ?? (req.body.rating <= 2 ? "dislike" : req.body.rating >= 5 ? "love" : "like");
@@ -79,5 +80,5 @@ historyRouter.post(
     }
 
     res.status(201).json({ feedback, learned });
-  })
+  }))
 );

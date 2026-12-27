@@ -1,6 +1,7 @@
 import type { ZodType, ZodTypeDef } from "zod";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
+import { recordAiUsage } from "./usage.js";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
@@ -130,6 +131,7 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
       },
       body: JSON.stringify({
         model,
+        usage: { include: true },
         messages,
         response_format: { type: "json_object" },
         temperature: options.webSearch ? 0.45 : options.fast || options.reason ? 0.5 : 0.7,
@@ -180,6 +182,7 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
         };
       }[];
     };
+    recordAiUsage(data, model, options.webSearch ? "web_search" : undefined);
     const message = data.choices?.[0]?.message;
     const content = message?.content;
     const finishReason = data.choices?.[0]?.finish_reason;
@@ -359,6 +362,8 @@ export interface AgentLoopOptions {
   tools: AgentTool[];
   run: (name: string, args: Record<string, unknown>) => Promise<AgentToolResult> | AgentToolResult;
   maxSteps?: number;
+  runTurn?: <T>(turn: number, operation: () => Promise<T>) => Promise<T>;
+  deadline?: number;
   onEvent?: (detail: string) => void;
 }
 
@@ -384,8 +389,7 @@ function capToolOutput(output: unknown): string {
 export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done: unknown | null; steps: number }> {
   if (!env.OPENROUTER_API_KEY) throw new AiUnavailableError("OPENROUTER_API_KEY not configured");
   const maxSteps = options.maxSteps ?? env.AI_AGENT_MAX_STEPS;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), env.AI_AGENT_TIMEOUT_MS);
+  const deadline = options.deadline ?? Date.now() + env.AI_AGENT_TIMEOUT_MS;
   const model = agentModelId();
   const messages: Record<string, unknown>[] = [
     { role: "system", content: options.system },
@@ -396,20 +400,25 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
     function: { name: tool.name, description: tool.description, parameters: tool.parameters },
   }));
   let nudged = false;
-  try {
-    for (let step = 1; step <= maxSteps; step += 1) {
+  const runTurn = options.runTurn ?? ((_turn, operation) => operation());
+  for (let step = 1; step <= maxSteps; step += 1) {
+    const turn = await runTurn(step, async () => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error("Plan agent timed out");
+      const added: Record<string, unknown>[] = [];
       if (step === maxSteps - 3) {
-        messages.push({ role: "user", content: "Only 3 steps are left. Stop searching: choose from what you already found, call check_route, then submit_route." });
+        added.push({ role: "user", content: "Only 3 steps are left. Stop searching: choose from what you already found, call check_route, then submit_route." });
       }
       if (step === maxSteps) {
-        messages.push({ role: "user", content: "This is your last step. Finish now with the finishing tool using the best valid option you have found." });
+        added.push({ role: "user", content: "This is your last step. Finish now with the finishing tool using the best valid option you have found." });
       }
       const res = await fetch(OPENROUTER_URL, {
         method: "POST",
         headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          messages,
+          usage: { include: true },
+          messages: [...messages, ...added],
           tools: toolsPayload,
           tool_choice: "auto",
           temperature: 0.5,
@@ -417,7 +426,7 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
           reasoning: { effort: "medium" },
           provider: { require_parameters: true, allow_fallbacks: true },
         }),
-        signal: controller.signal,
+        signal: AbortSignal.timeout(remaining),
       });
       if (!res.ok) {
         const body = await res.text().catch(() => "");
@@ -434,21 +443,21 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
           };
         }[];
       };
+      recordAiUsage(data, model);
       const message = data.choices?.[0]?.message;
       if (!message) throw new Error("OpenRouter returned no message");
       const calls = message.tool_calls ?? [];
       // Reasoning models must get their own reasoning back untouched alongside the tool calls.
-      messages.push({
+      added.push({
         role: "assistant",
         content: message.content ?? "",
         ...(calls.length ? { tool_calls: calls } : {}),
         ...(message.reasoning_details ? { reasoning_details: message.reasoning_details } : {}),
       });
       if (calls.length === 0) {
-        if (nudged) return { done: null, steps: step };
-        nudged = true;
-        messages.push({ role: "user", content: "Do not answer in prose. Use the tools, and finish by calling the finishing tool." });
-        continue;
+        if (nudged) return { added, nudged, stop: true, done: null };
+        added.push({ role: "user", content: "Do not answer in prose. Use the tools, and finish by calling the finishing tool." });
+        return { added, nudged: true, stop: false, done: null };
       }
       for (const call of calls) {
         const name = call.function?.name ?? "";
@@ -456,7 +465,7 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
         try {
           args = call.function?.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
         } catch {
-          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: "arguments were not valid JSON" }) });
+          added.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: "arguments were not valid JSON" }) });
           continue;
         }
         let result: AgentToolResult;
@@ -468,12 +477,14 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
           result = { output: { error: "the tool failed; try another approach" } };
         }
         if (result.narration) emit(options, result.narration);
-        if (result.done !== undefined) return { done: result.done, steps: step };
-        messages.push({ role: "tool", tool_call_id: call.id, content: capToolOutput(result.output) });
+        if (result.done !== undefined) return { added, nudged, stop: true, done: result.done };
+        added.push({ role: "tool", tool_call_id: call.id, content: capToolOutput(result.output) });
       }
-    }
-    return { done: null, steps: maxSteps };
-  } finally {
-    clearTimeout(timeout);
+      return { added, nudged, stop: false, done: null };
+    });
+    if (turn.stop) return { done: turn.done, steps: step };
+    nudged = turn.nudged;
+    messages.push(...turn.added);
   }
+  return { done: null, steps: maxSteps };
 }

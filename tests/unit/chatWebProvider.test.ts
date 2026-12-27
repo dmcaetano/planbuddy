@@ -11,7 +11,7 @@ describe("web provider boundary", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await searchWeb("owner", "Museum opening hours");
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body).toEqual({ model: "deepseek/deepseek-v4-flash", reasoning: { enabled: false }, messages: [{ role: "user", content: "Museum opening hours" }], plugins: [{ id: "web", engine: "parallel", max_results: 4 }] });
+    expect(body).toEqual({ usage: { include: true }, model: "deepseek/deepseek-v4-flash", reasoning: { enabled: false }, messages: [{ role: "user", content: "Museum opening hours" }], plugins: [{ id: "web", engine: "parallel", max_results: 4 }] });
     expect(result.sources).toEqual([{ title: "Museum", url: "https://museum.example/?private=1" }]);
     expect(mocks.query.mock.calls[0][1][0]).toBe("owner");
   });

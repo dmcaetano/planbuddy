@@ -1,3 +1,4 @@
+import { withAiUsage } from "../server/ai/usage.js";
 import { Hono } from "hono";
 import { feedbackCreateSchema } from "../shared/schemas.js";
 import { getPlan, listPlans } from "../server/plans/plans.repo.js";
@@ -40,6 +41,7 @@ historyRouter.post("/:planId/feedback", async (c) => {
   const body = await parseBody(c, feedbackCreateSchema);
   if (body instanceof Response) return body;
   const userId = c.get("user")!.id;
+  return withAiUsage(userId, "memory", async () => {
   const plan = await getPlan(userId, c.req.param("planId"));
   if (!plan) return notFoundResponse(c);
   const reaction: Reaction = body.reaction ?? (body.rating <= 2 ? "dislike" : body.rating >= 5 ? "love" : "like");
@@ -73,4 +75,5 @@ historyRouter.post("/:planId/feedback", async (c) => {
   }
 
   return c.json({ feedback, learned }, 201);
+  }, promise => c.executionCtx.waitUntil(promise));
 });

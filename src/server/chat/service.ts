@@ -1,3 +1,4 @@
+import { withAiUsage } from "../ai/usage.js";
 // Pure business logic for the Buddy chat, split out of chat/routes.ts
 // (2026-10, Cloudflare Worker port) for the same reason as
 // moment/resolve.ts: that file did `import { Router } from "express"` and
@@ -108,7 +109,7 @@ export interface PostMessageResult {
 }
 
 export async function postChatMessage(userId: string, sessionId: string, content: string, onSearching?: () => void): Promise<PostMessageResult> {
-  return withPooledDb(() => postChatMessageInner(userId, sessionId, content, onSearching));
+  return withAiUsage(userId, "chat", () => withPooledDb(() => postChatMessageInner(userId, sessionId, content, onSearching)));
 }
 
 async function postChatMessageInner(userId: string, sessionId: string, content: string, onSearching?: () => void): Promise<PostMessageResult> {

@@ -3,7 +3,7 @@ import type { GenerateContext } from "../../ai/demoAi.js";
 import { callAiToolLoop, type AgentTool, type AgentToolResult } from "../../ai/deepseek.js";
 import { logger } from "../../logger.js";
 import { searchPlacesLive, type ResolvedVenue } from "../../resolver/placeResolver.js";
-import { distanceKm, routePickIssue, searchRestaurants, stopsNearVenue } from "./catalogPlanner.js";
+import { distanceKm, routePickIssue, createCatalogIndex } from "./catalogPlanner.js";
 
 const submitSchema = z.object({
   mealId: z.string().min(1),
@@ -141,21 +141,86 @@ function profileOf(ctx: GenerateContext) {
   };
 }
 
+/** Request-local views keep the planner's policy and stable ordering while avoiding scans of
+ * irrelevant venue categories on every tool call. Rebuild when live search appends venues. */
+export function routeAgentVenueViews(venues: ResolvedVenue[]) {
+  let length = -1;
+  let restaurants: ResolvedVenue[] = [];
+  let stops: ResolvedVenue[] = [];
+  let byId = new Map<string, ResolvedVenue>();
+  const refresh = () => {
+    if (length === venues.length) return;
+    length = venues.length;
+    restaurants = [];
+    stops = [];
+    byId = new Map();
+    for (const venue of venues) {
+      if (!byId.has(venue.id)) byId.set(venue.id, venue);
+      if (venue.category === "food" && venue.subcategory === "restaurant") restaurants.push(venue);
+      if (venue.category !== "food") stops.push(venue);
+    }
+  };
+  return {
+    restaurants: () => { refresh(); return restaurants; },
+    stops: (id: string) => {
+      refresh();
+      const center = byId.get(id);
+      if (!center || center.category !== "food") return stops;
+      // Food cannot be a stop; putting the lookup target first does not affect stop order.
+      return [center, ...stops];
+    },
+  };
+}
+
 /**
  * Reasoning DeepSeek agent that researches the catalogue through read-only tools and submits a route.
  * The submit is validated by the same server rules as every other path, so the agent can never
  * introduce a place. Returns null on any failure so the caller falls back to the single-shot picker.
  */
+type AgentCheckpoint = <T>(turn: number, operation: () => Promise<T>) => Promise<T>;
+
+interface DurableRouteState {
+  checkpoint: AgentCheckpoint;
+  loadVenues: () => Promise<ResolvedVenue[]>;
+  deadline: number;
+  liveVenues: ResolvedVenue[];
+}
+
 export async function pickRouteWithAgent(
   ctx: GenerateContext,
   venues: ResolvedVenue[],
-  onEvent?: (detail: string) => void
+  onEvent?: (detail: string) => void,
+  durable?: DurableRouteState
 ): Promise<AgentRoutePick | null> {
   if (ctx.homeBaseLat == null || ctx.homeBaseLng == null) return null;
-  const names = new Map(venues.map((venue) => [venue.id, venue.name]));
+  let loaded = !durable;
+  let index: ReturnType<typeof createCatalogIndex> | undefined;
+  let known: Set<string> | undefined;
   let liveCalls = 0;
   let liveEmpty = 0;
-  const known = new Set(venues.map((venue) => venue.id));
+  let turnAdditions: ResolvedVenue[] = [];
+  const catalogIndex = () => index ??= createCatalogIndex(ctx, venues);
+  const knownIds = () => known ??= new Set(venues.map((venue) => venue.id));
+
+  const runTurn: AgentCheckpoint | undefined = durable && (async (turn, operation) => {
+    let executed = false;
+    const state = await durable.checkpoint(turn, async () => {
+      executed = true;
+      turnAdditions = [];
+      const result = await operation();
+      return { result, liveCalls, liveEmpty, additions: turnAdditions };
+    });
+    liveCalls = state.liveCalls;
+    liveEmpty = state.liveEmpty;
+    for (const venue of state.additions) {
+      durable.liveVenues.push(venue);
+      if (!executed && loaded && !knownIds().has(venue.id)) {
+        knownIds().add(venue.id);
+        venues.push(venue);
+      }
+    }
+    return state.result;
+  });
   const searchLiveInto = async (
     kind: "restaurant" | "stop",
     origin: { lat: number; lng: number },
@@ -175,9 +240,10 @@ export async function pickRouteWithAgent(
     if (found.length === 0) liveEmpty += 1;
     let added = 0;
     for (const venue of found) {
-      if (known.has(venue.id)) continue;
-      known.add(venue.id);
+      if (knownIds().has(venue.id)) continue;
+      knownIds().add(venue.id);
       venues.push(venue);
+      if (durable) turnAdditions.push(venue);
       added += 1;
     }
     return {
@@ -189,14 +255,20 @@ export async function pickRouteWithAgent(
       narration: `Live search today: ${str(args.query) ?? kind}`,
     };
   };
-  const nameOf = (id: unknown) => (typeof id === "string" ? names.get(id) ?? "that place" : "that place");
+  const nameOf = (id: unknown) => (typeof id === "string" ? venues.find((venue) => venue.id === id)?.name ?? "that place" : "that place");
   try {
     const { done, steps } = await callAiToolLoop({
       system: SYSTEM_PROMPT,
       user: "Plan the outing now. Start by reading the profile and recent plans, then search and compare before you submit.",
       tools: TOOLS,
       onEvent,
-      run: (name, args) => {
+      runTurn,
+      deadline: durable?.deadline,
+      run: async (name, args) => {
+        if (!loaded && name !== "get_profile" && name !== "get_recent_plans") {
+          venues = [...await durable!.loadVenues(), ...durable!.liveVenues];
+          loaded = true;
+        }
         switch (name) {
           case "get_profile":
             return { output: profileOf(ctx), narration: "Reading your tastes and the occasion" };
@@ -207,7 +279,7 @@ export async function pickRouteWithAgent(
             };
           case "search_restaurants": {
             const query = str(args.query);
-            const result = searchRestaurants(ctx, venues, {
+            const result = catalogIndex().search({
               query,
               maxHomeKm: typeof args.max_home_km === "number" ? args.max_home_km : undefined,
               limit: num(args.limit, 8, 1, 15),
@@ -222,7 +294,7 @@ export async function pickRouteWithAgent(
             return searchLiveInto(kind, origin, args);
           }
           case "get_stops_near": {
-            const result = stopsNearVenue(ctx, venues, String(args.restaurant_id ?? ""), {
+            const result = catalogIndex().stopsNear(String(args.restaurant_id ?? ""), {
               query: str(args.query),
               limit: num(args.limit, 8, 1, 15),
             });
@@ -259,6 +331,7 @@ export async function pickRouteWithAgent(
     logger.info("Plan agent submitted a route", { steps });
     return done as AgentRoutePick;
   } catch (error) {
+    if (durable) throw error;
     logger.warn("Plan agent failed", { error: String(error) });
     return null;
   }

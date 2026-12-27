@@ -1,3 +1,4 @@
+import { withAiUsage } from "../server/ai/usage.js";
 import { Hono } from "hono";
 import { planChatActionCreateSchema } from "../shared/schemas.js";
 import { getPlanChatThread, postPlanChatAction, type PlanChatJobDispatch } from "../server/plans/plan-chat.service.js";
@@ -39,6 +40,6 @@ planChatRouter.post("/:id/chat-action", aiRateLimiter, async (c) => {
       },
     });
   };
-  const result = await postPlanChatAction(userId, c.req.param("id"), body, dispatch);
+  const result = await withAiUsage(userId, "plan_chat", () => postPlanChatAction(userId, c.req.param("id"), body, dispatch), (promise) => c.executionCtx.waitUntil(promise));
   return c.json(result, result.jobId ? 202 : 201);
 });

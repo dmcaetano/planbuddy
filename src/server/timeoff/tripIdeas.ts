@@ -1,3 +1,4 @@
+import { withAiUsage } from "../ai/usage.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { callAiJson } from "../ai/deepseek.js";
@@ -156,7 +157,9 @@ function buildPrompts(range: TimeOff, facts: IdeaFacts, excludeNames: string[]) 
   return { system, user };
 }
 
-async function generate(userId: string, range: TimeOff, excludeNames: string[]): Promise<TripIdea[]> {
+type Defer = (work: Promise<unknown>) => void;
+
+async function generate(userId: string, range: TimeOff, excludeNames: string[], defer?: Defer): Promise<TripIdea[]> {
   ideaGenerationCalls += 1;
   const facts = await gatherFacts(userId, range);
   let ideas: TripIdea[];
@@ -165,7 +168,7 @@ async function generate(userId: string, range: TimeOff, excludeNames: string[]):
   } else {
     const { system, user } = buildPrompts(range, facts, excludeNames);
     // Non-fast path: the full model, with the repair retry in callAiJson. Nothing here is a plan row or a job.
-    const result = await callAiJson(system, user, buildIdeasSchema(facts.recentText, excludeNames));
+    const result = await withAiUsage(userId, "other", () => callAiJson(system, user, buildIdeasSchema(facts.recentText, excludeNames)), defer);
     ideas = [
       { name: result.local.name, reason: result.local.reason, scope: "getaway" },
       { name: result.farther.name, reason: result.farther.reason, scope: "vacation" },
@@ -180,7 +183,7 @@ async function generate(userId: string, range: TimeOff, excludeNames: string[]):
  * otherwise generated once (concurrent opens share one call). Never throws and never holds Home for
  * long: on a failure or a slow model it returns [] and the card offers "Show ideas".
  */
-export async function ensureIdeas(userId: string, range: TimeOff): Promise<TripIdea[]> {
+export async function ensureIdeas(userId: string, range: TimeOff, defer?: Defer): Promise<TripIdea[]> {
   const facts = await gatherFacts(userId, range);
   const cached = await getCachedIdeas(userId, range.id);
   if (cached && cached.ideas.length > 0 && cached.tasteFingerprint === facts.tasteFingerprint && cached.ageDays < IDEAS_MAX_AGE_DAYS) {
@@ -192,7 +195,7 @@ export async function ensureIdeas(userId: string, range: TimeOff): Promise<TripI
 
   let pending = inflight.get(key);
   if (!pending) {
-    pending = generate(userId, range, [])
+    pending = generate(userId, range, [], defer)
       .catch((err) => {
         lastFailure.set(key, Date.now());
         logger.warn("Trip idea generation failed; Home continues without ideas", { error: String(err) });
@@ -200,6 +203,7 @@ export async function ensureIdeas(userId: string, range: TimeOff): Promise<TripI
       })
       .finally(() => inflight.delete(key));
     inflight.set(key, pending);
+    if (defer && currentAiMode() !== "demo") defer(pending);
   }
   if (currentAiMode() === "demo") return pending;
   let timer: NodeJS.Timeout | undefined;
@@ -214,11 +218,11 @@ export async function ensureIdeas(userId: string, range: TimeOff): Promise<TripI
 }
 
 /** "Other ideas": always a fresh generation that avoids the places already shown. Failures surface as 503. */
-export async function refreshIdeas(userId: string, range: TimeOff): Promise<TripIdea[]> {
+export async function refreshIdeas(userId: string, range: TimeOff, defer?: Defer): Promise<TripIdea[]> {
   const cached = await getCachedIdeas(userId, range.id);
   const exclude = (cached?.ideas ?? []).map((idea) => idea.name);
   try {
-    const ideas = await generate(userId, range, exclude);
+    const ideas = await generate(userId, range, exclude, defer);
     lastFailure.delete(`${userId}:${range.id}`);
     return ideas;
   } catch (err) {

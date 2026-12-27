@@ -150,6 +150,41 @@ export function stopUnsuitable(ctx: GenerateContext, venue: ResolvedVenue): bool
   return venue.category === "activity" && isEveningOuting(ctx);
 }
 
+// A conservative latitude grid. Longitude is bounded per query, including the dateline;
+// candidates always retain input order and the final distance is the original haversine.
+class StopGrid {
+  private cells = new Map<number, { venue: ResolvedVenue; index: number }[]>();
+  private unusual: { venue: ResolvedVenue; index: number }[] = [];
+  constructor(venues: ResolvedVenue[]) { venues.forEach((v, i) => this.add(v, i)); }
+  add(venue: ResolvedVenue, index: number) {
+    if (!Number.isFinite(venue.lat) || Math.abs(venue.lat) > 90 || !Number.isFinite(venue.lng)) { this.unusual.push({ venue, index }); return; }
+    const cell = Math.floor(venue.lat * 10);
+    const row = this.cells.get(cell) ?? [];
+    row.push({ venue, index });
+    this.cells.set(cell, row);
+  }
+  near(center: ResolvedVenue, km: number): ResolvedVenue[] {
+    // Invalid coordinates and unusual latitudes retain the unfiltered semantics.
+    if (!Number.isFinite(center.lat) || !Number.isFinite(center.lng) || Math.abs(center.lat) > 90 || !Number.isFinite(km) || km < 0) {
+      return [...this.cells.values()].flat().concat(this.unusual).sort((a, b) => a.index - b.index).map(x => x.venue);
+    }
+    const angular = km / EARTH_RADIUS_KM;
+    const latDelta = angular * 180 / Math.PI + 1e-9;
+    const minLat = center.lat - latDelta, maxLat = center.lat + latDelta;
+    const allLongitude = minLat <= -90 || maxLat >= 90;
+    const lngDelta = allLongitude ? 180 : Math.asin(Math.min(1, Math.sin(angular) / Math.cos(radians(center.lat)))) * 180 / Math.PI + 1e-9;
+    const found: { venue: ResolvedVenue; index: number }[] = [...this.unusual];
+    for (let cell = Math.floor(minLat * 10); cell <= Math.floor(maxLat * 10); cell++) {
+      for (const item of this.cells.get(cell) ?? []) {
+        const v = item.venue;
+        const delta = Math.abs(((v.lng - center.lng + 180) % 360 + 360) % 360 - 180);
+        if (v.lat >= minLat && v.lat <= maxLat && (allLongitude || delta <= lngDelta)) found.push(item);
+      }
+    }
+    return found.sort((a, b) => a.index - b.index).map(x => x.venue);
+  }
+}
+
 function findRouteChoices(ctx: GenerateContext, venues: ResolvedVenue[]): RouteChoice[] {
   if (ctx.homeBaseLat == null || ctx.homeBaseLng == null) return [];
   const home = { lat: ctx.homeBaseLat, lng: ctx.homeBaseLng };
@@ -176,6 +211,7 @@ function findRouteChoices(ctx: GenerateContext, venues: ResolvedVenue[]): RouteC
   });
   if (inBand.length >= 8) meals = inBand;
 
+  const stopGrid = new StopGrid(nonMealPlaces);
   const random = mulberry32(seed);
   const mealPool = seededShuffle(meals, seed)
     .map((meal) => ({ meal, score: qualityScore(meal, loves, avoids) + random() * 2 }))
@@ -183,7 +219,7 @@ function findRouteChoices(ctx: GenerateContext, venues: ResolvedVenue[]): RouteC
     .slice(0, 500);
   const choices: RouteChoice[] = [];
   for (const item of mealPool) {
-    const nearby = nonMealPlaces
+    const nearby = stopGrid.near(item.meal, maxWalkingLegKm)
       .map((place) => ({ place, km: distanceKm(place, item.meal) }))
       .filter(({ km }) => km >= 0.08 && km <= maxWalkingLegKm)
       .sort((a, b) => a.km - b.km)
@@ -297,16 +333,20 @@ function extendRoute(
   const loves = preferenceTokens(ctx, "love");
   const avoids = preferenceTokens(ctx, "avoid");
   const used = new Set([choice.pre.id, choice.meal.id, choice.post.id]);
-  const usable = venues.filter((venue) => isUsableName(venue, recent) && distanceKm(home, venue) <= ctx.radiusKm && !violatesConstraints(ctx, venue));
+  const violates = constraintChecker(ctx);
+  const usable = venues.filter((venue) => isUsableName(venue, recent) && distanceKm(home, venue) <= ctx.radiusKm && !violates(venue));
   const stopPool = usable.filter((venue) => venue.category !== "food" && settingAllowsStop(ctx, venue) && !stopUnsuitable(ctx, venue));
   const mealPool = usable.filter((venue) => venue.category === "food" && venue.subcategory === "restaurant");
 
+  const stopGrid = new StopGrid(stopPool);
+  const mealGrid = new StopGrid(mealPool);
   const nextNear = (from: ResolvedVenue, pool: ResolvedVenue[], minKm: number): { venue: ResolvedVenue; km: number } | null => {
-    const near = pool
+    const near = (pool === mealPool ? mealGrid : stopGrid).near(from, maxLegKm)
       .filter((venue) => !used.has(venue.id))
       .map((venue) => ({ venue, km: distanceKm(from, venue) }))
       .filter(({ km }) => km >= minKm && km <= maxLegKm)
-      .sort((a, b) => qualityScore(b.venue, loves, avoids) - qualityScore(a.venue, loves, avoids) || a.km - b.km)
+      .map(item => ({ ...item, q: qualityScore(item.venue, loves, avoids) }))
+      .sort((a, b) => b.q - a.q || a.km - b.km)
       .slice(0, 6);
     if (!near.length) return null;
     return seededShuffle(near, seed ^ hashSeed(from.id))[0];
@@ -614,6 +654,15 @@ function recentNameSet(ctx: GenerateContext): Set<string> {
   return new Set((ctx.recentSuggestions ?? []).flatMap((suggestion) => suggestion.placeNames.map(normalized)));
 }
 
+function constraintChecker(ctx: GenerateContext): (venue: ResolvedVenue) => boolean {
+  const constraints = ctx.activeConstraints.map(c => ({ terms: blockedTermsForConstraint(c.text), indoor: indoorOnlyRequired(c.text), outdoor: outdoorOnlyRequired(c.text) }));
+  return venue => {
+    if (!constraints.length) return false;
+    const text = venueText(venue);
+    return constraints.some(c => c.terms.some(term => containsUnsafeBlockedTerm(text, term)) || (venue.category !== "food" && ((c.indoor && !isIndoorVisit(venue)) || (c.outdoor && venue.category !== "outdoor"))));
+  };
+}
+
 function violatesConstraints(ctx: GenerateContext, venue: ResolvedVenue): boolean {
   const text = venueText(venue);
   return ctx.activeConstraints.some((constraint) => {
@@ -649,7 +698,8 @@ export function buildCatalogShortlist(ctx: GenerateContext, venues: ResolvedVenu
   const seed = hashSeed(ctx.seed);
   const maxLegKm = walkingLegLimit(ctx);
   const [bandMin, bandMax] = distanceBand(seed, ctx.moodContext ?? "", ctx.radiusKm);
-  const usable = venues.filter((venue) => isUsableName(venue, recent) && distanceKm(home, venue) <= ctx.radiusKm && !violatesConstraints(ctx, venue));
+  const violates = constraintChecker(ctx);
+  const usable = venues.filter((venue) => isUsableName(venue, recent) && distanceKm(home, venue) <= ctx.radiusKm && !violates(venue));
   const stopPool = usable.filter((venue) => venue.category !== "food" && settingAllowsStop(ctx, venue) && !stopUnsuitable(ctx, venue));
   let meals = usable.filter((venue) => venue.category === "food" && venue.subcategory === "restaurant");
   const foodTerms = requestedFoodTerms(ctx);
@@ -670,10 +720,11 @@ export function buildCatalogShortlist(ctx: GenerateContext, venues: ResolvedVenu
     })
     .sort((a, b) => b.score - a.score);
 
+  const stopGrid = new StopGrid(stopPool);
   const out: ShortlistMeal[] = [];
   for (const { meal, homeKm } of scored) {
     if (out.length >= SHORTLIST_MEALS) break;
-    const nearby = stopPool
+    const nearby = stopGrid.near(meal, maxLegKm)
       .map((place) => ({ place, km: distanceKm(place, meal) }))
       .filter(({ km }) => km >= MIN_STOP_TO_MEAL_KM && km <= maxLegKm)
       .sort((a, b) => a.km - b.km)
@@ -853,5 +904,81 @@ export function stopsNearVenue(ctx: GenerateContext, venues: ResolvedVenue[], ve
       tags: venue.tags.filter((tag) => tag !== venue.subcategory).slice(0, 5),
       kmFromRestaurant: roundKm(km),
     })),
+  };
+}
+
+/** Request-scoped lookup cache. Call refresh after appending live venues. */
+export function createCatalogIndex(ctx: GenerateContext, venues: ResolvedVenue[]) {
+  const recent = recentNameSet(ctx);
+  const loves = preferenceTokens(ctx, "love"), avoids = preferenceTokens(ctx, "avoid");
+  const constraints = ctx.activeConstraints.map(c => ({ terms: blockedTermsForConstraint(c.text), indoor: indoorOnlyRequired(c.text), outdoor: outdoorOnlyRequired(c.text) }));
+  const setting = (ctx.moodContext ?? "").match(/Setting:\s*(mixed|outdoors|indoors)/i)?.[1]?.toLowerCase();
+  const evening = isEveningOuting(ctx), maxLeg = walkingLegLimit(ctx);
+  const home = ctx.homeBaseLat == null || ctx.homeBaseLng == null ? null : { lat: ctx.homeBaseLat, lng: ctx.homeBaseLng };
+  type Entry = { venue: ResolvedVenue; text: string; homeKm: number; quality: number };
+  const entries = new Map<ResolvedVenue, Entry>(), byId = new Map<string, ResolvedVenue>();
+  const restaurants: Entry[] = [];
+  const grid = new StopGrid([]);
+  let length = 0;
+  function refresh() {
+    // The production caller only appends live results.
+    for (; length < venues.length; length++) {
+      const venue = venues[length];
+      if (!byId.has(venue.id)) byId.set(venue.id, venue);
+      const restaurant = venue.category === "food" && venue.subcategory === "restaurant";
+      const stop = venue.category !== "food"
+        && (setting !== "outdoors" || venue.category === "outdoor")
+        && (setting !== "indoors" || isIndoorVisit(venue))
+        && !UNWORTHY_STOP_NAME.test(venue.name)
+        && !(venue.category === "activity" && evening);
+      if ((!restaurant && !stop) || GENERIC_NAMES.test(venue.name.trim()) || (recent.size > 0 && recent.has(normalized(venue.name)))) continue;
+
+      const text = venueText(venue);
+      if (constraints.some((constraint) =>
+        constraint.terms.some((term) => containsUnsafeBlockedTerm(text, term))
+        || (stop && ((constraint.indoor && !isIndoorVisit(venue)) || (constraint.outdoor && venue.category !== "outdoor")))
+      )) continue;
+
+      let quality = venue.subcategory === "restaurant" ? 5 : 3;
+      if (venue.address) quality += 2;
+      if (venue.tags.length >= 2) quality += 2;
+      if (venue.tags.some((tag) => tag !== venue.category && tag !== venue.subcategory)) quality += 1;
+      for (const token of loves) if (text.includes(token)) quality += 4;
+      for (const token of avoids) if (text.includes(token)) quality -= 10;
+
+      const entry = { venue, text, homeKm: home ? distanceKm(home, venue) : NaN, quality };
+      entries.set(venue, entry);
+      if (restaurant) {
+        restaurants.push(entry);
+      } else {
+        grid.add(venue, length);
+      }
+    }
+  }
+  refresh();
+  return {
+    refresh,
+    search(options: RestaurantSearchOptions = {}) {
+      refresh();
+      if (!home) return { total: 0, results: [] };
+      const tokens = queryTokens(options.query), maxKm = Math.min(options.maxHomeKm ?? ctx.radiusKm, ctx.radiusKm);
+      const limit = Math.max(1, Math.min(options.limit ?? 15, 30)), offset = Math.max(0, options.offset ?? 0);
+      const matches = restaurants.filter(e => e.homeKm <= maxKm).map(e => {
+        const hits = tokens.filter(token => e.text.includes(token)).length;
+        return { ...e, hits, score: e.quality + hits * 8 - e.homeKm * 0.15 };
+      }).filter(e => tokens.length === 0 || e.hits > 0).sort((a, b) => b.score - a.score);
+      return { total: matches.length, results: matches.slice(offset, offset + limit).map(({ venue, homeKm }) => ({ id: venue.id, name: venue.name, kind: venue.subcategory.replaceAll("_", " "), tags: venue.tags.filter(tag => tag !== venue.subcategory).slice(0, 6), homeKm: roundKm(homeKm) })) };
+    },
+    stopsNear(id: string, options: StopSearchOptions = {}) {
+      refresh();
+      const meal = byId.get(id);
+      if (!meal || !home) return null;
+      const tokens = queryTokens(options.query), limit = Math.max(1, Math.min(options.limit ?? 12, 24));
+      const found = grid.near(meal, maxLeg).map(venue => ({ entry: entries.get(venue)!, km: distanceKm(venue, meal) })).filter(x => x.km >= MIN_STOP_TO_MEAL_KM && x.km <= maxLeg).map(x => {
+        const hits = tokens.filter(token => x.entry.text.includes(token)).length;
+        return { ...x, hits, score: x.entry.quality + hits * 8 - x.km };
+      }).filter(x => tokens.length === 0 || x.hits > 0).sort((a, b) => b.score - a.score).slice(0, limit);
+      return { restaurant: { id: meal.id, name: meal.name, homeKm: roundKm(entries.get(meal)?.homeKm ?? distanceKm(home, meal)) }, maxWalkKm: maxLeg, stops: found.map(({ entry: { venue }, km }) => ({ id: venue.id, name: venue.name, kind: venue.subcategory.replaceAll("_", " "), tags: venue.tags.filter(tag => tag !== venue.subcategory).slice(0, 5), kmFromRestaurant: roundKm(km) })) };
+    },
   };
 }

@@ -1,3 +1,4 @@
+import { withAiUsage } from "../ai/usage.js";
 // Thin Express wrapper. All business logic lives in ./plan-chat.service.js
 // (split out 2026-10 so the Cloudflare Worker can import the logic
 // without pulling in `express` — see that file's header comment for why).
@@ -23,7 +24,7 @@ planChatRouter.post(
   aiRateLimiter,
   validateBody(planChatActionCreateSchema),
   asyncHandler(async (req, res) => {
-    const result = await postPlanChatAction(req.user!.id, req.params.id, req.body);
+    const result = await withAiUsage(req.user!.id, "plan_chat", () => postPlanChatAction(req.user!.id, req.params.id, req.body));
     res.status(result.jobId ? 202 : 201).json(result);
   })
 );

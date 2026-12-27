@@ -1,3 +1,4 @@
+import { withAiUsage } from "../server/ai/usage.js";
 import { Hono } from "hono";
 import { chatMessageCreateSchema, timeOffCreateSchema } from "../shared/schemas.js";
 import { createTimeOff } from "../server/timeoff/repo.js";
@@ -31,7 +32,8 @@ chatRouter.post("/session/:id/messages", aiRateLimiter, async (c) => {
   const body = await parseBody(c, chatMessageCreateSchema);
   if (body instanceof Response) return body;
   if (!c.req.header("accept")?.includes("application/x-ndjson")) {
-    return c.json(await postChatMessage(c.get("user")!.id, c.req.param("id"), body.content), 201);
+    const userId = c.get("user")!.id;
+    return c.json(await withAiUsage(userId, "chat", () => postChatMessage(userId, c.req.param("id"), body.content), (promise) => c.executionCtx.waitUntil(promise)), 201);
   }
   const userId = c.get("user")!.id;
   const id = c.req.param("id");
@@ -39,10 +41,11 @@ chatRouter.post("/session/:id/messages", aiRateLimiter, async (c) => {
   let cancelled = false;
   const stream = new ReadableStream({
     cancel() { cancelled = true; },
-    async start(controller) {
+    start(controller) {
+      const work = (async () => {
       const send = (value: unknown) => { if (!cancelled) { try { controller.enqueue(encoder.encode(JSON.stringify(value) + "\n")); } catch { cancelled = true; } } };
       try {
-        const result = await postChatMessage(userId, id, body.content, () => send({ type: "searching" }));
+        const result = await withAiUsage(userId, "chat", () => postChatMessage(userId, id, body.content, () => send({ type: "searching" })), (promise) => c.executionCtx.waitUntil(promise));
         if (result.memoryUpdates.length || (Array.isArray(result.applied) && result.applied.length)) {
           c.executionCtx.waitUntil(syncToHub(userId));
         }
@@ -50,6 +53,8 @@ chatRouter.post("/session/:id/messages", aiRateLimiter, async (c) => {
       }
       catch { send({ type: "error", message: "Could not complete chat." }); }
       finally { if (!cancelled) { try { controller.close(); } catch { /* disconnected */ } } }
+      })();
+      c.executionCtx.waitUntil(work);
     },
   });
   return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });

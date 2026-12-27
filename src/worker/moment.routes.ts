@@ -27,5 +27,5 @@ momentRouter.post("/", aiRateLimiter, async (c) => {
       params: { jobId: job.jobId, userId, specId: job.specId, attempt: job.attempt, capCheck: false },
     });
   };
-  return c.json(await resolveMomentForUser(userId, body, dispatch));
+  return c.json(await resolveMomentForUser(userId, body, dispatch, (work) => c.executionCtx.waitUntil(work)));
 });

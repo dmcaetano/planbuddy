@@ -61,6 +61,27 @@ describe("callAiToolLoop", () => {
     expect(out.done).toBeNull();
   });
 
+  it("resumes from saved turn output without repeating model or tool calls", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(res(toolTurn("lookup", { q: "fish" })))
+      .mockResolvedValueOnce(res(toolTurn("finish", { id: "x" }, "c2")));
+    global.fetch = fetch as typeof global.fetch;
+    const calls = new Map<number, unknown>();
+    const run = vi.fn((name: string) => name === "finish" ? { output: "ok", done: { id: "x" } } : { output: "found" });
+    const opts = {
+      system: "s", user: "u", tools, run,
+      runTurn: async <T>(turn: number, operation: () => Promise<T>): Promise<T> => {
+        if (!calls.has(turn)) calls.set(turn, JSON.parse(JSON.stringify(await operation())));
+        return calls.get(turn) as T;
+      },
+    };
+    const expected = { done: { id: "x" }, steps: 2 };
+    expect(await callAiToolLoop(opts)).toEqual(expected);
+    expect(await callAiToolLoop(opts)).toEqual(expected);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
   it("throws on a provider error so the caller can fall back", async () => {
     global.fetch = vi.fn().mockResolvedValue(res({ error: "boom" }, 500)) as unknown as typeof fetch;
     await expect(callAiToolLoop({ system: "s", user: "u", tools, run: () => ({ output: {} }) })).rejects.toThrow(/OpenRouter error 500/);

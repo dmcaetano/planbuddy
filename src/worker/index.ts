@@ -21,6 +21,7 @@ import { logger } from "../server/logger.js";
 import { HttpError } from "../server/http.js";
 import { AiUnavailableError } from "../server/ai/deepseek.js";
 import { sweepExpiredChatMessages } from "../server/chat/retention.js";
+import { sweepWorkflowCatalogues } from "../server/resolver/placeResolver.js";
 import { sweepInterruptedJobs } from "../server/plans/jobs.js";
 import { sweepRateLimitWindows } from "./rateLimit.js";
 import { buddyRouter } from "./buddy.routes.js";
@@ -119,6 +120,7 @@ async function scheduled(event: { cron: string }): Promise<void> {
   if (event.cron === "0 * * * *") {
     const count = await sweepInterruptedJobs();
     logger.info("Cron: interrupted-job sweep", { sweptCount: count });
+    await sweepWorkflowCatalogues().catch((error) => logger.warn("Workflow catalogue sweep failed", { error: String(error) }));
     const rateLimitRows = await sweepRateLimitWindows();
     logger.info("Cron: rate-limit window sweep", { deletedCount: rateLimitRows });
     return;

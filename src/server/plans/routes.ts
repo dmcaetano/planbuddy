@@ -1,3 +1,4 @@
+import { withAiUsage } from "../ai/usage.js";
 import { Router } from "express";
 import { asyncHandler, HttpError, notFound, validateBody } from "../http.js";
 import { requireAuth } from "../auth/middleware.js";
@@ -241,7 +242,7 @@ planSpecsRouter.post(
     if (!spec) throw notFound();
     const candidate = await getCandidate(req.body.candidateId);
     if (!candidate || candidate.planSpecId !== spec.id) throw notFound();
-    const reaction = await applyCandidateReaction(req.user!.id, candidate, req.body.reaction);
+    const reaction = await withAiUsage(req.user!.id, "memory", () => applyCandidateReaction(req.user!.id, candidate, req.body.reaction));
     res.json({ reaction, learned: reaction.reaction === "love" ? {
       summary: reaction.featureSummary,
       features: reaction.features,
