@@ -77,6 +77,7 @@ async function searchWikimedia(term: string): Promise<PlanImage | null> {
 
     const response = await fetch(searchUrl, {
       // Photography is optional polish and must never hold the plan hostage.
+      redirect: "manual",
       signal: AbortSignal.timeout(2500),
       headers: { "User-Agent": "PlanBuddy/0.1.1 (https://planbuddy.dmc-apps.workers.dev)" },
     });

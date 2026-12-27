@@ -1,7 +1,7 @@
 import type { ZodType, ZodTypeDef } from "zod";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
-import { recordAiUsage } from "./usage.js";
+import { isCheckpointingPlanUsage, recordAiUsage } from "./usage.js";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 
@@ -124,6 +124,7 @@ async function callOpenRouter(systemPrompt: string, userPrompt: string, options:
           ? { effort: "medium" as const, exclude: true }
           : { max_tokens: options.heavy ? 8000 : Math.min(2500, Math.floor(maxTokens / 2)) };
     const res = await fetch(OPENROUTER_URL, {
+      redirect: isCheckpointingPlanUsage() ? "manual" : "follow",
       method: "POST",
       headers: {
         Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
@@ -413,6 +414,7 @@ export async function callAiToolLoop(options: AgentLoopOptions): Promise<{ done:
         added.push({ role: "user", content: "This is your last step. Finish now with the finishing tool using the best valid option you have found." });
       }
       const res = await fetch(OPENROUTER_URL, {
+        redirect: isCheckpointingPlanUsage() ? "manual" : "follow",
         method: "POST",
         headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
         body: JSON.stringify({

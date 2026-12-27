@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Pool } from "@neondatabase/serverless";
+import { Pool, type PoolClient } from "@neondatabase/serverless";
 import { PGlite } from "@electric-sql/pglite";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -73,22 +73,25 @@ function neonConnectionString(): string {
 // module-scope caching was NOT (see createNeonPool's history below): the
 // Pool never outlives the single async call tree that created it, so it is
 // never touched from a different request/step's I/O context.
-const poolContext = new AsyncLocalStorage<Pool>();
+type ScopedPool = { pool: Pool; client: Promise<PoolClient> | undefined };
+const poolContext = new AsyncLocalStorage<ScopedPool>();
+function scopedClient(scope: ScopedPool) {
+  return scope.client ??= scope.pool.connect();
+}
 const transactionContext = new AsyncLocalStorage<DbClient>();
 
 export async function withTransaction<T>(fn: () => Promise<T>): Promise<T> {
   if (transactionContext.getStore()) return fn();
   if (env.DATABASE_URL) {
     return withPooledDb(async () => {
-      const client = await poolContext.getStore()!.connect();
+      const client = await scopedClient(poolContext.getStore()!);
       const db: DbClient = { kind: "postgres", query: async <R>(text: string, params?: unknown[]) => ({ rows: (await client.query(text, params ?? [])).rows as R[] }), close: async () => {} };
       try {
         await client.query("BEGIN");
         const result = await transactionContext.run(db, fn);
         await client.query("COMMIT");
         return result;
-      } catch (error) { await client.query("ROLLBACK"); throw error; }
-      finally { client.release(); }
+      } catch (error) { await client.query("ROLLBACK").catch(() => {}); throw error; }
     });
   }
   const db = await getDb();
@@ -105,10 +108,16 @@ export async function withTransaction<T>(fn: () => Promise<T>): Promise<T> {
  */
 export async function withPooledDb<T>(fn: () => Promise<T>): Promise<T> {
   if (!env.DATABASE_URL) return fn(); // PGlite path: already a single shared instance, nothing to pool.
-  const pool = new Pool({ connectionString: neonConnectionString() });
+  if (poolContext.getStore()) return fn();
+  const pool = new Pool({ connectionString: neonConnectionString(), max: 1 });
+  const scope: ScopedPool = { pool, client: undefined };
   try {
-    return await poolContext.run(pool, fn);
+    return await poolContext.run(scope, fn);
   } finally {
+    if (scope.client) {
+      const client = await scope.client.catch(() => undefined);
+      client?.release();
+    }
     await pool.end();
   }
 }
@@ -116,9 +125,13 @@ export async function withPooledDb<T>(fn: () => Promise<T>): Promise<T> {
 async function createNeonPool(): Promise<DbClient> {
   const connectionString = neonConnectionString();
   if (!schemaEnsured) {
-    const setupPool = poolContext.getStore() ?? new Pool({ connectionString });
-    await setupPool.query(`CREATE SCHEMA IF NOT EXISTS ${env.DB_SCHEMA}`);
-    if (!poolContext.getStore()) await setupPool.end();
+    const scope = poolContext.getStore();
+    if (scope) await (await scopedClient(scope)).query(`CREATE SCHEMA IF NOT EXISTS ${env.DB_SCHEMA}`);
+    else {
+      const setupPool = new Pool({ connectionString });
+      try { await setupPool.query(`CREATE SCHEMA IF NOT EXISTS ${env.DB_SCHEMA}`); }
+      finally { await setupPool.end(); }
+    }
     schemaEnsured = true;
   }
   return {
@@ -127,7 +140,7 @@ async function createNeonPool(): Promise<DbClient> {
       const scopedPool = poolContext.getStore();
       if (scopedPool) {
         // Inside withPooledDb: reuse the one Pool for the whole call tree — no new subrequest per query.
-        const result = await scopedPool.query(text, (params ?? []) as unknown[]);
+        const result = await (await scopedClient(scopedPool)).query(text, (params ?? []) as unknown[]);
         return { rows: result.rows as T[] };
       }
       // Outside withPooledDb: one Pool (one WebSocket) per call, closed

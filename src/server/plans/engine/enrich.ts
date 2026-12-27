@@ -171,6 +171,7 @@ export async function enrichCandidate(
     weather: WeatherSnapshot;
     participants: Participant[];
     walkingTargetMinutes?: { min: number; max: number } | null;
+    fetchPhoto?: boolean;
   }
 ): Promise<AiCandidate> {
   const groundedCopy = normalizeLisbonGeography(candidate, input.homeBaseLabel);
@@ -205,7 +206,9 @@ export async function enrichCandidate(
   const cityPhotoFallback = input.homeBaseLabel
     ? `${input.homeBaseLabel} cityscape`
     : null;
-  const heroImage = await resolveWikimediaImage(groundedCopy.photoSearchTerm, cityPhotoFallback);
+  const heroImage = input.fetchPhoto === false
+    ? groundedCopy.heroImage ?? null
+    : await resolveWikimediaImage(groundedCopy.photoSearchTerm, cityPhotoFallback);
   const walkingMetrics = calculateWalkingMetrics(beats, groundedCopy.walkingMinutes, groundedCopy.walkingDistanceKm);
   return {
     ...groundedCopy,

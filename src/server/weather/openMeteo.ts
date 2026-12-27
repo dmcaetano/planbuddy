@@ -92,7 +92,7 @@ export async function getForecast(
     url.searchParams.set("timezone", "auto");
     url.searchParams.set("start_date", startDate);
     url.searchParams.set("end_date", endDate);
-    const res = await fetch(url, { signal: withTimeout(2500) });
+    const res = await fetch(url, { redirect: "manual", signal: withTimeout(2500) });
     if (!res.ok) throw new Error(`Forecast failed: ${res.status}`);
     const data = (await res.json()) as {
       daily?: {

@@ -1,9 +1,9 @@
-import { WorkflowEntrypoint, waitUntil, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { claimJob, persistStage, completeJob, failJob, sanitizeError } from "../../server/plans/jobs.js";
 import { getPlanSpec, incrementGenerationCount } from "../../server/plans/specs.repo.js";
 import { getCandidate } from "../../server/plans/candidates.repo.js";
 import { prepareGeneration, serializeGeneration, restoreGeneration, generateDraft, deterministicDraft, scoreGeneration, saveGeneration, type PlanEditDirective } from "../../server/plans/engine/pipeline.js";
-import { withAiUsage } from "../../server/ai/usage.js";
+import { collectPlanUsage, flushPlanUsage, type AiUsageEntry } from "../../server/ai/usage.js";
 import { logger } from "../../server/logger.js";
 import { pipelineResponse } from "../planSpecs.shared.js";
 import { getDb, withTransaction, withPooledDb } from "../../server/db/client.js";
@@ -16,6 +16,14 @@ import { selectCatalogModelPick, type RoutePick } from "../../server/plans/engin
 import { resolvePlaces, snapshotPlaceCatalogue, type ResolvedVenue } from "../../server/resolver/placeResolver.js";
 import { isTripScale } from "../../shared/scale.js";
 import type { StageKey } from "../../server/plans/engine/stages.js";
+
+const noRetries = { limit: 0, delay: 0 } as const;
+const shortStep = { retries: noRetries, timeout: "1 minute" } as const;
+// Each model turn and live search is bounded by the durable route agent.
+// The full Workflow fits within 44 outbound requests even if no step yields
+// a fresh invocation. Scoring can make two image requests per candidate, so only
+// its two highest-ranked candidates get a live photo lookup.
+const PHOTO_CANDIDATES = 2;
 
 export interface PlanGenerationParams {
   jobId: string;
@@ -57,12 +65,16 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
   async run(event: WorkflowEvent<PlanGenerationParams>, step: WorkflowStep) {
     const { jobId, userId, specId, attempt, capCheck, edit, planChatFollowUp } = event.payload;
 
-    const claimed = await step.do("claim", async () => claimJob(jobId));
-    if (!claimed) return; // already claimed/terminal — shouldn't happen, mirrors runDetached's guard
-
+    const usage: AiUsageEntry[] = [];
     try {
-      const report = (stage: StageKey, detail?: string) =>
-        persistStage(jobId, stage, detail ?? null).catch(() => {});
+      const claimed = await step.do("claim", shortStep, () => withPooledDb(() => claimJob(jobId)));
+      if (!claimed) return;
+      let lastStage: StageKey | undefined;
+      const report = async (stage: StageKey, detail?: string) => {
+        if (stage === lastStage) return;
+        lastStage = stage;
+        await persistStage(jobId, stage, detail ?? null).catch(() => {});
+      };
       const initial = await step.do("context", { retries: { limit: 0, delay: 0 }, timeout: "3 minutes" }, () => withPooledDb(async () => {
         const spec = await getPlanSpec(userId, specId);
         if (!spec) throw new Error("Plan spec not found (deleted between enqueue and run?)");
@@ -85,19 +97,22 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
       } else {
         const prepared = initial.prepared;
         const snapshotKey = `workflow:${jobId}`;
+        let snapshot: ResolvedVenue[] | undefined;
         const loadSnapshot = async (hasCatalogue: boolean) => {
           const restored = restoreGeneration(prepared);
           if (!hasCatalogue) return restored;
+          if (snapshot) {
+            restored.context.resolver = { mode: "resolved", venues: [...snapshot] };
+            return restored;
+          }
           const db = await getDb();
           const { rows } = await db.query<{ payload: ResolvedVenue[] | string }>(
             "SELECT payload FROM place_catalog_cache WHERE cache_key = $1", [snapshotKey]
           );
           if (!rows.length) throw new Error("Catalogue snapshot missing");
           const { payload } = rows[0];
-          restored.context.resolver = {
-            mode: "resolved",
-            venues: typeof payload === "string" ? JSON.parse(payload) as ResolvedVenue[] : payload,
-          };
+          snapshot = typeof payload === "string" ? JSON.parse(payload) as ResolvedVenue[] : payload;
+          restored.context.resolver = { mode: "resolved", venues: [...snapshot] };
           return restored;
         };
         const withEvidence = (draft: Awaited<ReturnType<typeof generateDraft>>, venues: ResolvedVenue[]) => {
@@ -105,16 +120,23 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
           const evidence = requested.size ? venues.filter(venue => requested.has(venue.id)).map(venue => venue.id) : [];
           return { draft, evidence };
         };
-        const trackUsage = <T>(operation: () => Promise<T>) => withAiUsage(userId, "plan", operation, waitUntil, jobId);
+        const modelStep = async <T>(name: string, timeout: "1 minute" | "3 minutes" | "5 minutes", operation: () => Promise<T>): Promise<T> => {
+          const checkpoint = await step.do(name, { retries: noRetries, timeout }, () =>
+            collectPlanUsage(userId, jobId, () => withPooledDb(operation))
+          );
+          usage.push(...checkpoint.usage);
+          if (!checkpoint.ok) throw new Error(checkpoint.error);
+          return checkpoint.value;
+        };
 
         let hasCatalogue = false;
-        let fallbackUsed = false;
         let quickFallbackUsed = false;
         let generationStage = "catalogue";
         const quickFallback = () => step.do("quick-fallback", { retries: { limit: 0, delay: 0 }, timeout: "1 minute" }, async () =>
           withEvidence(deterministicDraft(restoreGeneration(prepared)), [])
         );
         let output;
+        const liveVenues: ResolvedVenue[] = [];
         try {
           hasCatalogue = await step.do("catalogue", { retries: { limit: 0, delay: 0 }, timeout: "2 minutes" }, () => withPooledDb(async () => {
             await report("grounding_places");
@@ -122,7 +144,7 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
             if (lat == null || lng == null || isTripScale(prepared.spec.scale)) return false;
             const radius = prepared.spec.radiusKm;
             if (await snapshotPlaceCatalogue(snapshotKey, lat, lng, radius)) return true;
-            const resolved = await resolvePlaces(lat, lng, radius);
+            const resolved = await resolvePlaces(lat, lng, radius, { workflow: true });
             if (resolved.mode !== "resolved") return false;
             if (await snapshotPlaceCatalogue(snapshotKey, lat, lng, radius)) return true;
             const db = await getDb();
@@ -138,45 +160,46 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
             hasCatalogue && !prepared.edit && env.AI_AGENT_ENABLED && currentAiMode() !== "demo"
               ? Date.now() + env.AI_AGENT_TIMEOUT_MS : null
           );
-          const liveVenues: ResolvedVenue[] = [];
           let pick: RoutePick | null = null;
           if (deadline !== null) {
-            let progress = Promise.resolve();
-            pick = await pickRouteWithAgent(prepared.genCtx, [], (detail) => {
-              progress = progress.then(() => report("composing_plan", detail));
-            }, {
+            pick = await pickRouteWithAgent(prepared.genCtx, [], undefined, {
               deadline,
               liveVenues,
-              loadVenues: async () => (await loadSnapshot(true)).context.resolver.venues,
-              checkpoint: (turn, operation) => step.do(
-                `agent-turn-${turn}`,
-                { retries: { limit: 0, delay: 0 }, timeout: "5 minutes" },
-                () => trackUsage(() => withPooledDb(async () => {
-                  try { return await operation(); }
-                  finally { await progress; }
-                }))
-              ),
+              loadVenues: async () => {
+                const restored = await loadSnapshot(true);
+                await report("composing_plan", "Checking nearby places and walking routes");
+                return restored.context.resolver.venues;
+              },
+              checkpoint: (turn, operation) => modelStep(`agent-turn-${turn}`, "5 minutes", operation),
             });
           }
           if (!pick && hasCatalogue && !prepared.edit && currentAiMode() !== "demo") {
             generationStage = "shortlist-pick";
-            pick = await step.do("shortlist-pick", { retries: { limit: 0, delay: 0 }, timeout: "1 minute" }, () => trackUsage(() => withPooledDb(async () => {
+            pick = await modelStep("shortlist-pick", "1 minute", async () => {
               const restored = await loadSnapshot(true);
+              restored.context.resolver.venues.push(...liveVenues);
               return selectCatalogModelPick(restored.genCtx, restored.context.resolver.venues, report);
-            })));
+            });
           }
           generationStage = "compose";
-          output = await step.do("compose", { retries: { limit: 0, delay: 0 }, timeout: "3 minutes" }, () => trackUsage(() => withPooledDb(async () => {
+          output = await modelStep("compose", "3 minutes", async () => {
             const restored = await loadSnapshot(hasCatalogue);
             if (liveVenues.length) restored.context.resolver.venues.push(...liveVenues);
-            return withEvidence(await generateDraft(restored, report, pick), restored.context.resolver.venues);
-          })));
+            let progress = Promise.resolve();
+            try {
+              const draft = await generateDraft(restored, (stage, detail) =>
+                progress = progress.then(() => report(stage, detail)), pick);
+              return withEvidence(draft, restored.context.resolver.venues);
+            } finally {
+              await progress;
+            }
+          });
         } catch (error) {
           logger.error("Plan generation step failed; using deterministic fallback", { error: String(error), jobId, stage: generationStage });
-          fallbackUsed = true;
           try {
             output = await step.do("deterministic-fallback", { retries: { limit: 0, delay: 0 }, timeout: "2 minutes" }, () => withPooledDb(async () => {
               const restored = await loadSnapshot(hasCatalogue);
+              restored.context.resolver.venues.push(...liveVenues);
               return withEvidence(deterministicDraft(restored), restored.context.resolver.venues);
             }));
           } catch (fallbackError) {
@@ -191,27 +214,32 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
           if (hasCatalogue) restored.context.resolver = { mode: "resolved", venues: [] };
           return restored;
         };
-        const scoreOutput = (name: string) => step.do(name, { retries: { limit: 0, delay: 0 }, timeout: "3 minutes" }, () => withPooledDb(() =>
-          scoreGeneration(restoreForOutput(), output.draft, report, output.evidence)
+        const scoreOutput = (name: string, photoCandidates: number) => step.do(name, { retries: noRetries, timeout: "3 minutes" }, () => withPooledDb(() =>
+          scoreGeneration(restoreForOutput(), output.draft, report, output.evidence, photoCandidates)
         ));
-        let scored = await scoreOutput("score-enrich");
-        if (fallbackUsed && scored.enrichedRanked.length === 0) {
-          if (!quickFallbackUsed && hasCatalogue) {
-            hasCatalogue = false;
-            output = await quickFallback();
-            scored = await scoreOutput("score-quick-fallback");
-          }
-          if (scored.enrichedRanked.length === 0) {
-            throw new Error("Deterministic fallback could not produce a plan within the active constraints");
-          }
+        let scored;
+        try {
+          scored = await scoreOutput("score-enrich", PHOTO_CANDIDATES);
+        } catch (error) {
+          if (quickFallbackUsed) throw error;
+          logger.warn("Plan scoring failed; trying the quick fallback", { error: String(error), jobId });
         }
+        if (!scored?.enrichedRanked.length && !quickFallbackUsed) {
+          hasCatalogue = false;
+          output = await quickFallback();
+          scored = await scoreOutput("score-quick-fallback", 0);
+        }
+        if (!scored?.enrichedRanked.length) {
+          throw new Error("Deterministic fallback could not produce a plan within the active constraints");
+        }
+        const scoredPlan = scored;
         result = await step.do("save", { retries: { limit: 0, delay: 0 }, timeout: "3 minutes" }, () => withTransaction(async () => {
           const db = await getDb();
           const existing = await db.query<{ status: string; result: unknown }>(`SELECT status, result FROM plan_generation_jobs WHERE id = $1 FOR UPDATE`, [jobId]);
           if (!existing.rows.length) throw new Error("Job missing");
           if (existing.rows[0].status === "succeeded") return typeof existing.rows[0].result === "string" ? JSON.parse(existing.rows[0].result) : existing.rows[0].result;
-          if (existing.rows[0].status !== "running") throw new Error("Job is no longer running");
-          const pipelineResult = await saveGeneration(restoreForOutput(), scored, report);
+          if (existing.rows[0].status !== "running") return null;
+          const pipelineResult = await saveGeneration(restoreForOutput(), scoredPlan, report);
           const count = await incrementGenerationCount(specId);
           const response = pipelineResponse({ ...prepared.spec, generationCount: count }, pipelineResult, userId);
           await completeJob(jobId, response);
@@ -219,9 +247,9 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
           return response;
         }));
       }
-      if (initial.capped) await step.do("complete", { retries: { limit: 2, delay: "5 seconds" } }, async () => completeJob(jobId, result));
-      if (planChatFollowUp) {
-        try { await step.do("plan-chat-follow-up", { retries: { limit: 2, delay: "5 seconds" } }, async () => {
+      if (initial.capped) await step.do("complete", shortStep, () => withPooledDb(() => completeJob(jobId, result)));
+      if (!initial.capped && result && planChatFollowUp) {
+        try { await step.do("plan-chat-follow-up", shortStep, () => withPooledDb(async () => {
           const hasWinner = Boolean((result as { winner?: unknown }).winner);
           const text =
             planChatFollowUp.kind === "show_another"
@@ -247,11 +275,19 @@ export class PlanGenerationWorkflow extends WorkflowEntrypoint<unknown, PlanGene
               ? { action: "show_another", completed: true }
               : { action: "edit", editMode: planChatFollowUp.editMode ?? null, completed: true }
           );
-        }); } catch (error) { logger.warn("Plan chat follow-up failed", { jobId, error: String(error) }); }
+        })); } catch (error) { logger.warn("Plan chat follow-up failed", { jobId, error: String(error) }); }
       }
     } catch (err) {
       const { code, message } = sanitizeError(err);
-      await step.do("fail", { retries: { limit: 2, delay: "5 seconds" } }, async () => failJob(jobId, code, message));
+      await step.do("fail", { timeout: "1 minute", retries: { limit: 1, delay: "5 seconds" } }, () => withPooledDb(() => failJob(jobId, code, message)));
+    } finally {
+      if (usage.length) {
+        try {
+          await step.do("plan-usage", shortStep, () => flushPlanUsage(userId, jobId, usage));
+        } catch (error) {
+          logger.warn("Plan usage batch failed", { jobId, error: String(error) });
+        }
+      }
     }
   }
 }
