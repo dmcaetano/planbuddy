@@ -1,5 +1,40 @@
 # PlanBuddy — Log
 
+## 2026-12-27 - v1.15.0: interviews in rounds of four tappable questions
+
+Onboarding asks four tappable questions at a time, shows its assumptions (Yes / Sometimes / No) and offers the first plan after each round. Memory has the same interview by topic. Adaptive question choice, switch INTERVIEW_ENABLED, migration 0022_interviews.sql. The interview uses the interface language (English today; Portuguese texts are kept).
+
+## 2026-12-27 - v1.14.2: Workflow request budget and job recovery
+
+A plan on v1.14.1 consumed the Free Worker invocation's external request quota before its save and failure steps could open Neon connections. Cloudflare documents a limit of 50 external subrequests per Free invocation. Adjacent steps can share an invocation, so the budget allows the entire Workflow to run together. [Workflow rules](https://developers.cloudflare.com/workflows/build/rules-of-workflows/) · [Workflow limits](https://developers.cloudflare.com/workflows/reference/limits/) · [Worker limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+Exploration now allows eight model turns and three live searches, down from 16 default or 20 maximum turns and five searches. Each live search can try three Overpass mirrors. The Workflow checkpoints the search allowance and discovered places. The final turn directs the model to submit a route from its evidence. On exhaustion the shortlist and deterministic composer can use the catalogue and discovered places. The validator, scoring and stop counts are unchanged. Only the top two ranked candidates get new photos, and a second fallback scoring pass uses existing photos.
+
+Each step that needs Neon lazily checks out one WebSocket client. Its SQL reads and writes share that client and the step closes it. The parsed catalogue is reused within the current execution and reloaded lazily after a resume. Progress writes occur at stage changes. Cold and stale catalogue refreshes share a 3.5-second deadline across the mirrors, with all I/O awaited inside the step. A failed refresh can still use the existing stale catalogue. The Workflow batches provider usage in one replay-safe insert.
+
+| Phase | Conservative external attempts in v1.14.2 |
+| --- | ---: |
+| Claim | 1 Neon WebSocket |
+| Context | 1 Neon, 1 forecast, 1 OmniBuddy context read |
+| Catalogue | 1 Neon, 3 Overpass mirrors on a cold or stale cache |
+| Agent | 1 catalogue Neon, 8 OpenRouter calls, 9 Overpass mirrors |
+| Shortlist | 1 Neon, 1 OpenRouter |
+| Compose | 1 Neon, 4 OpenRouter including validation and reasoning retries |
+| Deterministic and quick drafts | 1 catalogue Neon |
+| Scoring and enrichment, both passes | 2 Neon, 4 Wikimedia lookups |
+| Atomic save | 1 Neon |
+| Failure or chat follow-up | Up to 2 Neon |
+| Batched usage | 1 Neon |
+| Combined | 44 |
+
+Route checks use local distances. Map links are assembled locally. There are no separate route, web search, push or OmniBuddy write requests in the Workflow. The weather, model, Overpass, Wikimedia and OmniBuddy HTTP paths avoid automatic redirects. SQL sent over an open socket adds query traffic but no additional socket handshakes. The new-job HTTP request and the hourly cron run separately.
+
+A representative warm-catalogue run with four agent turns, one Overpass attempt, a forecast, two photo lookups and no linked OmniBuddy comes to about 24 external attempts on v1.14.1 and 15 on v1.14.2, assuming three concurrent Neon sessions for the old context step. The maximal-exploration fixture against archived `eef187f` attempted 87 (49 Neon sockets and 38 fetches), failing the 44-attempt assertion. The same fixture on v1.14.2 recorded 27 (7 sockets and 20 fetches), saved the same five-beat itinerary shape with five distinct OpenStreetMap destinations, and wrote nine model records in one insert. Partial replay exercised the remaining turns after the live-search allowance was spent. Repeating the usage checkpoint produced no duplicate batch. An injected catalogue socket failure stopped exploration after one model call and saved the quick plan in 11 modeled attempts. The old code had no whole-run guard and could also spend requests on redirects, cold catalogue loads and retries.
+
+Status polling, active lookup and new requests recover queued or running jobs after 15 minutes without progress. The previous enqueue sweep could be bypassed by idempotency and early active-job checks, and status polling depended on the next hourly cron. The recovery update rechecks the status and timestamp atomically. Save locks the job row before writing candidates or incrementing the generation count, so a failed job cannot be revived by a late Workflow and a replay cannot save a second plan.
+
+No new migration. The existing `0021_ai_usage.sql` is used. Node tests use mocked HTTP transports and a Neon Pool double with real PGlite SQL. Live Worker execution still needs to confirm Cloudflare request accounting, Neon handshakes, CPU behaviour and observed plan completion under load.
+
 ## 2026-12-27 - Plan generation recovery and AI usage accounting
 
 The owner's plan stopped in `generate-1` at “Finding stops around …” after 40 seconds elapsed. The catalogue lookups normalized and searched venue text, checked constraints and recomputed distances on each tool call. Planning now indexes eligible venues once per agent run and uses a spatial filter before calculating exact walking distances. Workflows checkpoint context, the catalogue reference, each agent turn, composition, scoring and enrichment, and the atomic save separately. Failed agent and composition steps log the original error and try the deterministic catalogue planner. If that path exceeds its budget or cannot find a valid route, a separate step can deliver the quick deterministic plan.

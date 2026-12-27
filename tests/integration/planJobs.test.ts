@@ -3,7 +3,7 @@ import request from "supertest";
 import { getTestApp } from "../helpers/testApp.js";
 import { getDb } from "../../src/server/db/client.js";
 import { newId } from "../../src/server/db/id.js";
-import { enqueueGenerationJob, sweepInterruptedJobs } from "../../src/server/plans/jobs.js";
+import { enqueueGenerationJob, enqueueJobRow, getJobForUser, getActiveJobForUser, persistStage, completeJob, failJob, sweepInterruptedJobs } from "../../src/server/plans/jobs.js";
 import { createPlanSpec } from "../../src/server/plans/specs.repo.js";
 import { runGeneration } from "../../src/server/plans/engine/pipeline.js";
 import { STAGE_META, type StageKey } from "../../src/server/plans/engine/stages.js";
@@ -214,7 +214,7 @@ describe("async plan generation jobs", () => {
 
     await db.query(
       `INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status, updated_at)
-       VALUES ($1, $2, 'create', $3, 'running', now() - interval '11 minutes')`,
+       VALUES ($1, $2, 'create', $3, 'running', now() - interval '16 minutes')`,
       [staleId, staleUserId, {}]
     );
     await db.query(
@@ -235,6 +235,81 @@ describe("async plan generation jobs", () => {
     expect(stale.status).toBe("failed");
     expect(stale.error_code).toBe("interrupted");
     expect(fresh.status).toBe("queued"); // untouched — not old enough to sweep
+  });
+
+  let recoveryUser: Awaited<ReturnType<typeof signUpWithHomeBase>>;
+
+  it("recovers a stale job when its status is polled", async () => {
+    recoveryUser = await signUpWithHomeBase(app, "jobs-stale-poll@example.com");
+    const { agent, userId } = recoveryUser;
+    const db = await getDb();
+    const id = newId();
+    await db.query(`INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status, updated_at)
+      VALUES ($1, $2, 'create', $3, 'running', now() - interval '16 minutes')`, [id, userId, {}]);
+    const response = await agent.get(`/api/plan-jobs/${id}`).set(HDR, "1");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ jobId: id, status: "failed", errorCode: "interrupted", errorMessage: expect.stringMatching(/try again/i) });
+    const next = await enqueueJobRow({ userId, operation: "create", requestPayload: {} });
+    expect(next.existing).toBe(false);
+    expect(next.jobId).not.toBe(id);
+    await db.query(`UPDATE plan_generation_jobs SET status = 'failed' WHERE id = $1`, [next.jobId]);
+  });
+
+  it("recovers a stale job on active lookup", async () => {
+    const { agent, userId } = recoveryUser;
+    const db = await getDb();
+    const id = newId();
+    await db.query(`INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status, updated_at)
+      VALUES ($1, $2, 'create', $3, 'queued', now() - interval '16 minutes')`, [id, userId, {}]);
+    const response = await agent.get("/api/plan-jobs/active").set(HDR, "1");
+    expect(response.status).toBe(200);
+    expect(response.body.job).toBeNull();
+    expect(await getJobForUser(userId, id)).toMatchObject({ status: "failed", errorCode: "interrupted" });
+    const next = await enqueueJobRow({ userId, operation: "create", requestPayload: {} });
+    expect(next.existing).toBe(false);
+    expect(next.jobId).not.toBe(id);
+    await db.query(`UPDATE plan_generation_jobs SET status = 'failed' WHERE id = $1`, [next.jobId]);
+  });
+
+  it("recovers a stale job before a fresh enqueue and preserves keyed retries", async () => {
+    const { userId } = recoveryUser;
+    const db = await getDb();
+    const id = newId();
+    await db.query(`INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status, idempotency_key, updated_at)
+      VALUES ($1, $2, 'create', $3, 'running', 'same-key', now() - interval '16 minutes')`, [id, userId, {}]);
+    const next = await enqueueJobRow({ userId, operation: "create", requestPayload: {} });
+    expect(next.existing).toBe(false);
+    expect(next.jobId).not.toBe(id);
+    expect(await getJobForUser(userId, id)).toMatchObject({ status: "failed", errorCode: "interrupted" });
+    expect(await enqueueJobRow({ userId, operation: "create", requestPayload: {}, idempotencyKey: "same-key" })).toEqual({ jobId: id, existing: true });
+    await db.query(`UPDATE plan_generation_jobs SET status = 'failed' WHERE id = $1`, [next.jobId]);
+  });
+
+  it("keeps a refreshed live job active", async () => {
+    const { agent, userId } = recoveryUser;
+    const db = await getDb();
+    const id = newId();
+    await db.query(`INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status, created_at, updated_at)
+      VALUES ($1, $2, 'create', $3, 'running', now() - interval '30 minutes', now() - interval '6 minutes')`, [id, userId, {}]);
+    const response = await agent.get(`/api/plan-jobs/${id}`).set(HDR, "1");
+    expect(response.body).toMatchObject({ jobId: id, status: "running" });
+    expect(await getActiveJobForUser(userId)).toMatchObject({ jobId: id, status: "running" });
+    expect(await enqueueJobRow({ userId, operation: "create", requestPayload: {} })).toEqual({ jobId: id, existing: true });
+  });
+
+  it("guards progress and terminal writes after recovery and prevents progress going backwards", async () => {
+    const { userId } = await signUpWithHomeBase(app, "jobs-progress-races@example.com");
+    const db = await getDb();
+    const id = newId();
+    await db.query(`INSERT INTO plan_generation_jobs (id, user_id, operation, request_payload, status) VALUES ($1, $2, 'create', $3, 'running')`, [id, userId, {}]);
+    await persistStage(id, "enriching_saving", "later");
+    await persistStage(id, "loading_memory", "late earlier report");
+    expect(await getJobForUser(userId, id)).toMatchObject({ stage: "enriching_saving", stageDetail: "later" });
+    await failJob(id, "interrupted", "Please try again.");
+    await persistStage(id, "enriching_saving", "late report");
+    await completeJob(id, { done: true });
+    await failJob(id, "other", "overwritten");
+    expect(await getJobForUser(userId, id)).toMatchObject({ status: "failed", stageDetail: "later", errorCode: "interrupted", result: null });
   });
 
   it("never lets a late executor completion resurrect a job that was already swept to 'failed'", async () => {

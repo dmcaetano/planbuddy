@@ -588,7 +588,7 @@ export function deterministicDraft(prepared: PreparedGeneration): GenerationDraf
   const candidate = catalogCandidate ?? (edit ? buildDeterministicEdit(edit) : null);
   return { catalogMatch, catalogCandidate, mode: "demo", response: candidate ? { candidates: [candidate] } : generateQuickFallback(genCtx), groundingSources: candidate ? [...candidate.beats.flatMap(beat => beat.place ? [{ url: beat.place.sourceUrl, title: beat.place.sourceLabel }] : []), ...(candidate.fallback?.place ? [{ url: candidate.fallback.place.sourceUrl, title: candidate.fallback.place.sourceLabel }] : [])] : [] };
 }
-export async function scoreGeneration(prepared: PreparedGeneration, draft: GenerationDraft, report?: ProgressReporter, resolvedVenueIds?: string[]) {
+export async function scoreGeneration(prepared: PreparedGeneration, draft: GenerationDraft, report?: ProgressReporter, resolvedVenueIds?: string[], photoCandidateLimit = Infinity) {
   const { context, edit, spec, userId, recentPlans } = prepared;
   const { selectedParticipants, scopedConstraints, scopedTastes, scopedHunches, weather, resolver, knownFacts } = context;
   const { mode, response, groundingSources, catalogCandidate, catalogMatch } = draft;
@@ -657,12 +657,13 @@ export async function scoreGeneration(prepared: PreparedGeneration, draft: Gener
   const ranked: ScoredCandidate[] = scoreCandidates(kept, memories, weather, spec.radiusKm, recentSummaries);
   await report?.("enriching_saving", "Mapping walking legs on Google Maps");
   const enrichedRanked: ScoredCandidate[] = await Promise.all(
-    ranked.map(async (sc) => ({
+    ranked.map(async (sc, index) => ({
       ...sc,
       candidate: await enrichCandidate(sc.candidate, {
         homeBaseLabel: context.homeBaseLabel,
         weather,
         participants: selectedParticipants,
+        fetchPhoto: index < photoCandidateLimit,
         walkingTargetMinutes: walkingTargetFromMemory([
           spec.moodContext,
           ...scopedTastes.map((taste) => taste.text),

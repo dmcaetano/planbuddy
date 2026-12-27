@@ -17,10 +17,10 @@ import { PlanGenerationWorkflow } from "../../src/worker/workflows/planGeneratio
 import { getDb } from "../../src/server/db/client.js";
 import { env } from "../../src/server/env.js";
 
-it.each([false, true])("saves a deterministic plan after agent rejection (catalogue fallback rejected: %s)", async (rejectCatalogueFallback) => {
+it.each([[false, false], [true, false], [false, true]])("handles agent rejection (catalogue fallback rejected: %s; job terminal before save: %s)", async (rejectCatalogueFallback, late) => {
   const app = await getTestWorkerApp();
   const agent = new WorkerAgent(app);
-  await agent.post("/api/auth/signup", { email: `workflow-fallback-${rejectCatalogueFallback}@example.com`, password: "password123" });
+  await agent.post("/api/auth/signup", { email: `workflow-fallback-${rejectCatalogueFallback}-${late}@example.com`, password: "password123" });
   const participants = (await agent.get("/api/participants")).body as { participants: Array<{ id: string; isOwner: boolean }> };
   const participant = participants.participants.find(p => p.isOwner)!;
   const response = await agent.post("/api/plan-specs", { scale: "day_off", startDate: "2026-12-01", endDate: "2026-12-01", radiusKm: 25, participantIds: [participant.id] });
@@ -36,6 +36,7 @@ it.each([false, true])("saves a deterministic plan after agent rejection (catalo
     if (name === "agent-turn-1") throw new Error("Worker exceeded CPU time limit");
     if (name === "deterministic-fallback" && rejectCatalogueFallback) throw new Error("catalogue runtime rejected");
     const op = callback ?? options as () => Promise<unknown>;
+    if (name === "save" && late) await db.query("UPDATE plan_generation_jobs SET status = 'failed', error_message = 'interrupted' WHERE id = $1", [jobId]);
     const value = await op();
     if (name === "save") replayedSave = await op();
     if (value !== undefined) {
@@ -54,6 +55,18 @@ it.each([false, true])("saves a deterministic plan after agent rejection (catalo
   try {
     await new PlanGenerationWorkflow().run({ payload: { jobId, userId: job.user_id, specId: spec.id, attempt: 0, capCheck: false } } as never, step as never);
     expect(fetch.mock.calls.every(([url]) => String(url).includes("wikimedia.org"))).toBe(true);
+    if (!late) {
+    // Cloudflare replays completed step results without executing their callbacks.
+    const fetchesBeforeReplay = fetch.mock.calls.length;
+    const replay = { do: async (name: string) => {
+      if (name === "agent-turn-1") throw new Error("Worker exceeded CPU time limit");
+      if (name === "deterministic-fallback" && rejectCatalogueFallback) throw new Error("catalogue runtime rejected");
+      expect(checkpoints).toHaveProperty(name);
+      return checkpoints[name];
+    } };
+    await new PlanGenerationWorkflow().run({ payload: { jobId, userId: job.user_id, specId: spec.id, attempt: 0, capCheck: false } } as never, replay as never);
+    expect(fetch.mock.calls).toHaveLength(fetchesBeforeReplay);
+    }
   } finally {
     env.OPENROUTER_API_KEY = originalKey;
     env.AI_AGENT_ENABLED = originalAgentEnabled;
@@ -61,9 +74,18 @@ it.each([false, true])("saves a deterministic plan after agent rejection (catalo
   }
   const context = checkpoints.context as { prepared: { context: { resolver: { venues: unknown[] } } } };
   expect(context.prepared.context.resolver.venues).toHaveLength(0);
-  expect(JSON.parse(JSON.stringify(replayedSave))).toEqual(checkpoints.save);
+  if (!late) expect(JSON.parse(JSON.stringify(replayedSave))).toEqual(checkpoints.save);
   expect(Boolean(checkpoints["quick-fallback"])).toBe(rejectCatalogueFallback);
   const saved = (await db.query<{ status: string; result: { winner: { candidate: { id: string } } | null }; error_message: string }>("SELECT status, result, error_message FROM plan_generation_jobs WHERE id = $1", [jobId])).rows[0];
+  if (late) {
+    expect(saved.status).toBe("failed");
+    expect(saved.error_message).toBe("interrupted");
+    const count = await db.query<{ generation_count: number }>("SELECT generation_count FROM plan_specs WHERE id = $1", [spec.id]);
+    expect(count.rows[0].generation_count).toBe(0);
+    const candidates = await db.query("SELECT id FROM candidates WHERE plan_spec_id = $1", [spec.id]);
+    expect(candidates.rows).toHaveLength(0);
+    return;
+  }
   expect(saved.error_message).toBeNull();
   expect(saved.status).toBe("succeeded");
   expect(saved.result.winner?.candidate.id).toBeTruthy();

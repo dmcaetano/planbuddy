@@ -198,6 +198,7 @@ export async function pickRouteWithAgent(
   let known: Set<string> | undefined;
   let liveCalls = 0;
   let liveEmpty = 0;
+  let catalogueError: Error | undefined;
   let turnAdditions: ResolvedVenue[] = [];
   const catalogIndex = () => index ??= createCatalogIndex(ctx, venues);
   const knownIds = () => known ??= new Set(venues.map((venue) => venue.id));
@@ -208,6 +209,9 @@ export async function pickRouteWithAgent(
       executed = true;
       turnAdditions = [];
       const result = await operation();
+      // The tool loop treats tool errors as recoverable. A failed catalogue
+      // read must instead leave the agent so it cannot reopen Neon each turn.
+      if (catalogueError) throw catalogueError;
       return { result, liveCalls, liveEmpty, additions: turnAdditions };
     });
     liveCalls = state.liveCalls;
@@ -226,7 +230,7 @@ export async function pickRouteWithAgent(
     origin: { lat: number; lng: number },
     args: Record<string, unknown>
   ): Promise<AgentToolResult> => {
-    if (liveCalls >= 5 || liveEmpty >= 2) {
+    if (liveCalls >= (durable ? 3 : 5) || liveEmpty >= 2) {
       return { output: { error: "live search is unavailable or used up; rely on search_restaurants and get_stops_near" } };
     }
     liveCalls += 1;
@@ -263,11 +267,18 @@ export async function pickRouteWithAgent(
       tools: TOOLS,
       onEvent,
       runTurn,
+      maxSteps: durable ? 8 : undefined,
       deadline: durable?.deadline,
       run: async (name, args) => {
         if (!loaded && name !== "get_profile" && name !== "get_recent_plans") {
-          venues = [...await durable!.loadVenues(), ...durable!.liveVenues];
-          loaded = true;
+          if (catalogueError) throw catalogueError;
+          try {
+            venues = [...await durable!.loadVenues(), ...durable!.liveVenues];
+            loaded = true;
+          } catch (error) {
+            catalogueError = new Error("Could not load the route catalogue", { cause: error });
+            throw catalogueError;
+          }
         }
         switch (name) {
           case "get_profile":

@@ -85,12 +85,17 @@ export async function getJobForUser(userId: string, id: string): Promise<JobView
     id,
     userId,
   ]);
-  return rows[0] ? toView(rows[0]) : null;
+  const row = rows[0];
+  if (!row) return null;
+  if (await recoverIfStale(row)) return getJobForUser(userId, id);
+  return toView(row);
 }
 
 export async function getActiveJobForUser(userId: string): Promise<JobView | null> {
   const row = await findActiveJobForUser(userId);
-  return row ? toView(row) : null;
+  if (!row) return null;
+  if (await recoverIfStale(row)) return getActiveJobForUser(userId);
+  return toView(row);
 }
 
 const ACTIVE_JOB_UNIQUE_INDEX = "idx_plan_generation_jobs_one_active_per_user";
@@ -147,7 +152,7 @@ export async function claimJob(id: string): Promise<boolean> {
 export async function persistStage(id: string, stage: StageKey, detail: string | null): Promise<void> {
   const db = await getDb();
   await db.query(
-    `UPDATE plan_generation_jobs SET stage = $2, progress_pct = $3, stage_detail = $4, updated_at = now() WHERE id = $1`,
+    `UPDATE plan_generation_jobs SET stage = $2, progress_pct = $3, stage_detail = $4, updated_at = now() WHERE id = $1 AND status = 'running' AND progress_pct <= $3`,
     [id, stage, STAGE_META[stage].pct, detail]
   );
 }
@@ -266,7 +271,10 @@ export async function enqueueJobRow(params: {
 
   if (idempotencyKey) {
     const existing = await findJobByIdempotencyKey(params.userId, idempotencyKey);
-    if (existing) return { jobId: existing.id, existing: true };
+    if (existing) {
+      await recoverIfStale(existing);
+      return { jobId: existing.id, existing: true };
+    }
   }
 
   // Fast path: pre-check to avoid the round-trip cost of a doomed insert in
@@ -276,12 +284,8 @@ export async function enqueueJobRow(params: {
   // plan_generation_jobs(user_id) WHERE status IN ('queued','running') is
   // the real enforcement, and the catch below folds the loser of the race
   // onto the winner's job instead of erroring.
-  // Opportunistic sweep: the DB is already awake for this request, so failing
-  // out orphaned jobs here costs nothing. It replaces the 5-minute cron that
-  // kept Neon compute awake 24/7 (quota alert, 2026-11-14).
-  await sweepInterruptedJobs().catch(() => 0);
-  const active = await findActiveJobForUser(params.userId);
-  if (active) return { jobId: active.id, existing: true };
+  const active = await getActiveJobForUser(params.userId);
+  if (active) return { jobId: active.jobId, existing: true };
 
   let job: JobRow;
   try {
@@ -292,6 +296,10 @@ export async function enqueueJobRow(params: {
       idempotencyKey,
     });
   } catch (err) {
+    if (idempotencyKey && err && typeof err === "object" && "code" in err && err.code === "23505") {
+      const sameKey = await findJobByIdempotencyKey(params.userId, idempotencyKey);
+      if (sameKey) return { jobId: sameKey.id, existing: true };
+    }
     if (!isActiveJobUniqueViolation(err)) throw err;
     const winner = await findActiveJobForUser(params.userId);
     if (winner) return { jobId: winner.id, existing: true };
@@ -327,17 +335,34 @@ export async function enqueueGenerationJob(params: {
   return { jobId, existing };
 }
 
-const INTERRUPTED_AFTER_MS = 10 * 60 * 1000;
+export const INTERRUPTED_AFTER_MS = 15 * 60 * 1000;
+
+// A fresh or terminal poll is one read. Recheck the cutoff in SQL so a
+// progress update racing with this read cannot be overwritten. Always re-read
+// after attempting recovery, including when another writer won the race.
+async function recoverIfStale(row: JobRow): Promise<boolean> {
+  const cutoff = new Date(Date.now() - INTERRUPTED_AFTER_MS);
+  if ((row.status !== "queued" && row.status !== "running") || new Date(row.updated_at).getTime() >= cutoff.getTime()) return false;
+  const db = await getDb();
+  await db.query(
+    `UPDATE plan_generation_jobs
+     SET status = 'failed', error_code = 'interrupted',
+         error_message = 'Generation was interrupted — please try again.', updated_at = now()
+     WHERE id = $1 AND user_id = $2 AND status IN ('queued', 'running') AND updated_at < $3`,
+    [row.id, row.user_id, cutoff.toISOString()]
+  );
+  return true;
+}
 
 /**
  * There is no lease/heartbeat loop for the detached executor (a single
  * Node process runs it in-process), so "the process died mid-generation" is
- * detected purely by age: any job still queued/running long past every
+ * detected by inactivity: any job still queued/running long past every
  * pipeline stage's plausible duration is presumed orphaned (e.g. the server
  * restarted or crashed mid-run) and is failed out so it never blocks the
  * user's "one active job" slot forever.
  */
-export async function sweepInterruptedJobs(): Promise<number> {
+export async function sweepInterruptedJobs(userId?: string): Promise<number> {
   const db = await getDb();
   const cutoff = new Date(Date.now() - INTERRUPTED_AFTER_MS).toISOString();
   const { rows } = await db.query<{ id: string }>(
@@ -347,8 +372,9 @@ export async function sweepInterruptedJobs(): Promise<number> {
          error_message = 'Generation was interrupted — please try again.',
          updated_at = now()
      WHERE status IN ('queued', 'running') AND updated_at < $1
+       AND ($2::text IS NULL OR user_id = $2)
      RETURNING id`,
-    [cutoff]
+    [cutoff, userId ?? null]
   );
   if (rows.length > 0) {
     logger.warn("Swept interrupted plan generation jobs", { count: rows.length, jobIds: rows.map((r) => r.id) });

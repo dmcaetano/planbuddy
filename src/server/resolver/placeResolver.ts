@@ -115,17 +115,19 @@ export function overpassQuery(lat: number, lng: number, radiusKm: number): strin
     `);out center tags;`;
 }
 
-export async function fetchOverpassCatalog(lat: number, lng: number, radiusKm: number): Promise<ResolvedVenue[]> {
+export async function fetchOverpassCatalog(lat: number, lng: number, radiusKm: number, deadline?: AbortSignal): Promise<ResolvedVenue[]> {
   const failures: string[] = [];
   for (const endpoint of OVERPASS_URLS) {
+    if (deadline?.aborted) break;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 32_000);
     try {
       const url = new URL(endpoint);
       url.searchParams.set("data", overpassQuery(lat, lng, radiusKm));
       const response = await fetch(url, {
+        redirect: "manual",
         headers: { "User-Agent": "PlanBuddy/1.2 place discovery" },
-        signal: controller.signal,
+        signal: deadline ? AbortSignal.any([deadline, controller.signal]) : controller.signal,
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json() as { elements?: OverpassElement[] };
@@ -239,7 +241,23 @@ function wait(ms: number): Promise<null> {
   });
 }
 
-export async function resolvePlaces(lat: number, lng: number, radiusKm: number): Promise<PlaceResolverResult> {
+async function refreshForWorkflow(key: string, lat: number, lng: number, radiusKm: number, cachedVenues: ResolvedVenue[]): Promise<PlaceResolverResult> {
+  // Keep the request and its SQL write inside the step's I/O context.
+  try {
+    const venues = await fetchOverpassCatalog(lat, lng, radiusKm, AbortSignal.timeout(COLD_WAIT_MS));
+    if (venues.length >= MIN_USEFUL_VENUES) {
+      await storeCatalog(key, lat, lng, radiusKm, venues);
+      return { mode: "resolved", venues };
+    }
+  } catch (error) {
+    logger.warn("Workflow place catalogue refresh failed", { key, error: String(error) });
+  }
+  return cachedVenues.length >= MIN_USEFUL_VENUES
+    ? { mode: "resolved", venues: cachedVenues }
+    : { mode: "inspiration", venues: [] };
+}
+
+export async function resolvePlaces(lat: number, lng: number, radiusKm: number, options?: { workflow?: boolean }): Promise<PlaceResolverResult> {
   if (isTest) return { mode: "inspiration", venues: [] };
   // A single 60 km local catalogue serves every smaller control setting;
   // the route composer applies the user's exact radius. This avoids a slow
@@ -250,6 +268,7 @@ export async function resolvePlaces(lat: number, lng: number, radiusKm: number):
     const cached = await readCache(key);
     if (cached && cached.venues.length >= MIN_USEFUL_VENUES) {
       if (!cached.fresh) {
+        if (options?.workflow) return await refreshForWorkflow(key, lat, lng, catalogRadiusKm, cached.venues);
         void refreshCatalog(key, lat, lng, catalogRadiusKm).catch((error) =>
           logger.warn("Background place catalog refresh failed", { key, error: String(error) })
         );
@@ -259,12 +278,15 @@ export async function resolvePlaces(lat: number, lng: number, radiusKm: number):
     const bootstrap = await readLisbonBootstrap(lat, lng);
     if (bootstrap.length >= MIN_USEFUL_VENUES) {
       await storeCatalog(key, lat, lng, catalogRadiusKm, bootstrap, true);
-      void refreshCatalog(key, lat, lng, catalogRadiusKm).catch((error) =>
-        logger.warn("Live refresh after seeding failed", { key, error: String(error) })
-      );
+      if (!options?.workflow) {
+        void refreshCatalog(key, lat, lng, catalogRadiusKm).catch((error) =>
+          logger.warn("Live refresh after seeding failed", { key, error: String(error) })
+        );
+      }
       logger.info("Seeded place catalog from bundled Lisbon snapshot", { key, venueCount: bootstrap.length });
       return { mode: "resolved", venues: bootstrap };
     }
+    if (options?.workflow) return await refreshForWorkflow(key, lat, lng, catalogRadiusKm, []);
     const refreshed = await Promise.race([refreshCatalog(key, lat, lng, catalogRadiusKm), wait(COLD_WAIT_MS)]);
     return refreshed && refreshed.length >= MIN_USEFUL_VENUES
       ? { mode: "resolved", venues: refreshed }
@@ -341,7 +363,7 @@ export async function searchPlacesLive(search: LivePlaceSearch): Promise<Resolve
     try {
       const url = new URL(endpoint);
       url.searchParams.set("data", query);
-      const response = await fetch(url, { headers: { "User-Agent": "PlanBuddy/1.2 place discovery" }, signal: controller.signal });
+      const response = await fetch(url, { redirect: "manual", headers: { "User-Agent": "PlanBuddy/1.2 place discovery" }, signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json() as { elements?: OverpassElement[] };
       return parseOverpassElements(data.elements ?? []);
