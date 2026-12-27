@@ -338,7 +338,7 @@ export default function Interview({ mode, topic, redo, onBack, onSkip, onFirstPl
   if (!round) return null;
 
   return (
-    <div className="iv-card">
+    <div className={`iv-card iv-card--round iv-card--${mode}`}>
       {topBar}
       <div className="iv-head">
         <div className="iv-eyebrow">{tr("round", lang, { n: round.number })}</div>
@@ -376,7 +376,7 @@ export default function Interview({ mode, topic, redo, onBack, onSkip, onFirstPl
           );
         })}
       </div>
-      <div className="iv-bar-sticky">
+      <div className={`iv-bar-sticky iv-bar-sticky--${mode}`}>
         <span className="iv-count" aria-live="polite">{tr("answered", lang, { n: answeredCount, total: round.questions.length })}</span>
         <button type="button" className="iv-btn iv-btn--primary" onClick={() => void save()} disabled={busy}>
           {tr("continue", lang)}

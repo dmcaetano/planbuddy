@@ -47,6 +47,30 @@ describe("worker: adaptive interview", () => {
     answers: r.round!.questions.map((q) => ({ questionId: q.id, optionIds: picks[q.id] ?? [q.options[0].id] })),
   });
 
+  it("stores readable round language and matching keywords, and respects edits", async () => {
+    const a = await user("iv-readable@example.com");
+    const r = await newRound(a);
+    expect((await a.post(`/api/interview/rounds/${r.round!.id}/answers`, { answers: [
+      { questionId: "r1.day", optionIds: ["sea"] },
+      { questionId: "r1.food", optionIds: ["event"] },
+    ] })).status).toBe(200);
+    const api = await a.get("/api/tastes", { "accept-language": "pt-PT" });
+    const rows = (api.body as { tastes: Array<{ id: string; text: string; interviewKeywords: string | null }> }).tastes;
+    const sea = rows.find((t) => t.interviewKeywords === "beach coastal waterfront seaside")!;
+    expect(sea.text).toBe("Beaches and the coast");
+    const db = await getDb();
+    const stored = await db.query<{ text: string; interview_keywords: string }>("SELECT text, interview_keywords FROM tastes WHERE id = $1", [sea.id]);
+    expect(stored.rows[0]).toEqual({ text: sea.text, interview_keywords: sea.interviewKeywords });
+    expect((await a.patch(`/api/tastes/${sea.id}`, { text: "My own coast" })).status).toBe(200);
+    const edited = await db.query<{ text: string; interview_keywords: string | null; interview_key: string | null }>("SELECT text, interview_keywords, interview_key FROM tastes WHERE id = $1", [sea.id]);
+    expect(edited.rows[0]).toEqual({ text: "My own coast", interview_keywords: null, interview_key: "sea:pos" });
+
+    const b = await user("iv-portuguese@example.com");
+    const pt = await newRound(b, { lang: "pt" });
+    await b.post(`/api/interview/rounds/${pt.round!.id}/answers`, { answers: [{ questionId: "r1.day", optionIds: ["sea"] }] });
+    expect((await tastes(b)).some((t) => t.text === "Praias e costa")).toBe(true);
+  });
+
   it("requires a login", async () => {
     const anon = new WorkerAgent(worker);
     expect((await anon.get("/api/interview/state")).status).toBe(401);
@@ -87,7 +111,7 @@ describe("worker: adaptive interview", () => {
 
     const rows = (await tastes(a)).filter((t) => t.source === "interview");
     expect(rows.length).toBeGreaterThan(2);
-    expect(rows.some((t) => t.text.includes("beach"))).toBe(true);
+    expect(rows.some((t) => t.text.includes("Beaches"))).toBe(true);
     const cons = (await constraints(a)).filter((c) => c.source === "interview");
     expect(cons.map((c) => c.text).sort()).toEqual(["No stairs; step-free access required", "Peanut and tree-nut allergy"]);
     expect(cons.every((c) => c.status === "verified")).toBe(true);
@@ -107,14 +131,14 @@ describe("worker: adaptive interview", () => {
     })).body as Answered;
     const g = out.guesses.find((x) => x.id === "sea_lunch")!;
     expect(g).toBeTruthy();
-    const before = (await tastes(a)).find((t) => t.text.includes("beach"))!.weight;
+    const before = (await tastes(a)).find((t) => t.text.includes("Beaches"))!.weight;
 
     const tap = await a.post(`/api/interview/rounds/${r1.round!.id}/guesses`, { guesses: [{ id: "sea_lunch", answer: "no" }] });
     expect(tap.status).toBe(200);
     const after = await tastes(a);
     // No => the opposite: the museum pole is a love, and the beach pole is gone or lighter than its two-answer weight
-    expect(after.some((t) => t.text.includes("culture museum historic gallery") && t.polarity === "love")).toBe(true);
-    const beachAfter = after.find((t) => t.text.includes("beach"));
+    expect(after.some((t) => t.text === "Museums, galleries and historic places" && t.polarity === "love")).toBe(true);
+    const beachAfter = after.find((t) => t.text.includes("Beaches"));
     expect(!beachAfter || beachAfter.weight <= before).toBe(true);
 
     // the round is closed: a second submission is stale
@@ -188,7 +212,7 @@ describe("worker: adaptive interview", () => {
       ],
     });
     const rows1 = (await tastes(a)).filter((t) => t.source === "interview");
-    const trailRow = rows1.find((t) => t.text.includes("hiking"))!;
+    const trailRow = rows1.find((t) => t.text.includes("Active outdoor"))!;
     expect(trailRow).toBeTruthy();
     // the person edits one row by hand in Memory
     await a.patch(`/api/tastes/${trailRow.id}`, { weight: 0.9 });
@@ -258,7 +282,7 @@ describe("worker: adaptive interview", () => {
     });
     const me = (await a.get("/api/auth/me")).body as { user: { id: string } };
     const items = await buildPushItems(me.user.id);
-    const taste = items.find((i) => i.text.includes("beach"))!;
+    const taste = items.find((i) => i.text.includes("Beaches"))!;
     expect(taste.source).toBe("form");
     expect(taste.status).toBe("fact");
     const c = items.find((i) => i.text.includes("gluten"))!;

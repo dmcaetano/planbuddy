@@ -1,3 +1,4 @@
+import { appLanguage } from "../lib/appLanguage";
 /** Sources are untrusted metadata, including when loaded from conversation history. */
 export default function ChatSources({ sources }: { sources: unknown }) {
   if (!Array.isArray(sources)) return null;
@@ -12,6 +13,6 @@ export default function ChatSources({ sources }: { sources: unknown }) {
     } catch { return []; }
   }).slice(0, 4);
   if (!safe.length) return null;
-  const pt = navigator.language.toLowerCase().startsWith("pt");
+  const pt = appLanguage() === "pt";
   return <div className="chat-sources"><span>{pt ? "Fontes" : "Sources"}</span><ul>{safe.map((source, i) => <li key={`${source.url}-${i}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}</ul></div>;
 }

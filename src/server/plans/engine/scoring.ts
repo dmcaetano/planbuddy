@@ -42,7 +42,7 @@ export function participantFit(candidate: AiCandidate, memory: ParticipantMemory
   let fit = 0.5;
 
   for (const taste of memory.tastes) {
-    if (textMatches(taste.text, text)) {
+    if (textMatches(taste.interviewKeywords ?? taste.text, text)) {
       const delta = clamp(taste.weight, 0, 1) * 0.35;
       fit += taste.polarity === "love" ? delta : -delta;
     }

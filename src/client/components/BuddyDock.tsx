@@ -1,3 +1,4 @@
+import { appLanguage } from "../lib/appLanguage";
 import WebActionProposal, { type WebAction } from "../components/WebActionProposal";
 import { postChat } from "../api/chatStream";
 import ChatSources from "../components/ChatSources";
@@ -70,7 +71,7 @@ function MemoryBuddyThread({ onPlanRequest }: { onPlanRequest: (scope: NewPlanSc
       {proposal && <RelationshipProposalChips key={proposal.id} proposal={proposal.value} />}
       {timeOffProposal && <TimeOffProposalChips key={timeOffProposal.id} proposal={timeOffProposal.value} />}
       {applied && <AppliedChanges key={applied.id} changes={applied.changes} />}
-      {sending && <div className="buddy-message buddy-message--assistant"><Sparkles size={14} /> {searching ? (navigator.language.toLowerCase().startsWith("pt") ? "A pesquisar na web…" : "Searching the web…") : "Thinking with your memory…"}</div>}
+      {sending && <div className="buddy-message buddy-message--assistant"><Sparkles size={14} /> {searching ? (appLanguage() === "pt" ? "A pesquisar na web…" : "Searching the web…") : "Thinking with your memory…"}</div>}
       <div ref={bottomRef} />
     </div>
     {error && <div className="error-banner">{error}</div>}

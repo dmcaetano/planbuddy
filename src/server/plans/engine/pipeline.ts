@@ -459,9 +459,9 @@ export async function prepareGeneration(userId: string, spec: PlanSpec, batchInd
     .filter((t) => t.polarity === "love")
     .map((t) => ({
       id: t.id,
-      text: t.text,
+      text: t.interviewKeywords ?? t.text,
       source: "taste" as const,
-      tags: t.text.toLowerCase().split(/\W+/).filter(Boolean),
+      tags: (t.interviewKeywords ?? t.text).toLowerCase().split(/\W+/).filter(Boolean),
     }));
 
   const otherBuddies = await otherBuddiesBlock(userId);
@@ -481,7 +481,7 @@ export async function prepareGeneration(userId: string, spec: PlanSpec, batchInd
     loveTastes,
     avoidTastes: scopedTastes
       .filter((t) => t.polarity === "avoid")
-      .map((t) => ({ id: t.id, text: t.text, source: "taste" as const })),
+      .map((t) => ({ id: t.id, text: t.interviewKeywords ?? t.text, source: "taste" as const })),
     preferenceHunches: scopedHunches.map((h) => ({
       text: h.text,
       polarity: h.polarity,
@@ -610,7 +610,9 @@ export async function scoreGeneration(prepared: PreparedGeneration, draft: Gener
   const privateTerms = [
     ...selectedParticipants.filter((participant) => participant.userId !== userId).map((participant) => participant.name),
     ...scopedConstraints.filter((constraint) => constraint.userId !== userId).map((constraint) => constraint.text),
-    ...scopedTastes.filter((taste) => taste.userId !== userId).map((taste) => taste.text),
+    ...scopedTastes.filter((taste) => taste.userId !== userId).flatMap((taste) =>
+      taste.interviewKeywords ? [taste.text, taste.interviewKeywords] : [taste.text]
+    ),
   ];
   // Model and demo drafts carry their own clock times; a moment proposal must start at the moment's
   // times (the catalogue planner is already moment-aware), otherwise reuse would see it as stale.

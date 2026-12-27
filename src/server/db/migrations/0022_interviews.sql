@@ -2,6 +2,7 @@
 -- interview_key marks a Memory row written by an interview (a taste slot like sea:pos, or a constraint key),
 -- so a changed answer updates only its own row and contradicting rows are resolved.
 ALTER TABLE tastes ADD COLUMN IF NOT EXISTS interview_key TEXT;
+ALTER TABLE tastes ADD COLUMN IF NOT EXISTS interview_keywords TEXT;
 ALTER TABLE constraints ADD COLUMN IF NOT EXISTS interview_key TEXT;
 ALTER TABLE tastes DROP CONSTRAINT IF EXISTS tastes_source_check;
 ALTER TABLE tastes ADD CONSTRAINT tastes_source_check CHECK (source IN ('stated', 'onboarding', 'promoted', 'onboarding_quiz', 'web', 'interview'));

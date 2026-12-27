@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
 import { api } from "../api/client";
 import { interviewLang, tr } from "../lib/interviewText";
 import "../styles/interview.css";
@@ -55,12 +55,10 @@ export default function InterviewsSection({ version, onStart }: InterviewsSectio
       <div className="eyebrow" style={{ marginTop: 8 }}>{tr("topics", lang)}</div>
       <div className="iv-topics">
         {state.topics.map((t) => (
-          <button key={t.id} type="button" className="iv-topic" onClick={() => onStart({ topic: t.id, redo: t.remaining === 0 })}>
+          <button key={t.id} type="button" className="iv-topic" aria-label={`${t.remaining === 0 ? tr("redo", lang) : tr("start", lang)}: ${t.label}, ${t.known}% ${tr("known", lang)}, ${t.lastDoneAt ? tr("lastDone", lang, { date: date(t.lastDoneAt) }) : tr("never", lang)}`} onClick={() => onStart({ topic: t.id, redo: t.remaining === 0 })}>
             <span className="iv-topic__name">{t.label}</span>
-            <span className="iv-topic__meta">
-              {t.known}% {tr("known", lang)} · {t.lastDoneAt ? tr("lastDone", lang, { date: date(t.lastDoneAt) }) : tr("never", lang)}
-            </span>
-            <span className="iv-topic__meta">{t.remaining === 0 ? tr("redo", lang) : tr("start", lang)}</span>
+            <span className="iv-topic__meta" aria-hidden="true">{t.known}%</span>
+            <ChevronRight className="iv-topic__action" size={20} aria-hidden="true" />
           </button>
         ))}
       </div>

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./state/AuthContext";
 import { GenerationProvider } from "./state/GenerationContext";
@@ -20,6 +21,8 @@ import "./styles/progress.css";
 export default function App() {
   const { user, loading } = useAuth();
   const location = useLocation();
+  const [memoryInterview, setMemoryInterview] = useState(false);
+  const interviewActive = location.pathname === "/onboarding" || (location.pathname === "/memory" && memoryInterview);
 
   if (loading) {
     return <div className="loading-screen">Loading PlanBuddy…</div>;
@@ -53,7 +56,7 @@ export default function App() {
             <Route path="/plan/custom" element={<PlanPage />} />
             <Route path="/plan" element={<Navigate to="/" replace />} />
             <Route path="/chat" element={<ChatPage />} />
-            <Route path="/memory" element={<MemoryPage />} />
+            <Route path="/memory" element={<MemoryPage onInterviewChange={setMemoryInterview} />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/friends" element={<FriendsPage />} />
             <Route path="/invite/:token" element={<InvitePage />} />
@@ -61,8 +64,8 @@ export default function App() {
           </Routes>
         </main>
         {user.homeBaseLabel && location.pathname !== "/onboarding" && <NavBar />}
-        <GenerationBanner />
-        {user.homeBaseLabel && location.pathname !== "/onboarding" && <BuddyDock />}
+        {!interviewActive && <GenerationBanner />}
+        {user.homeBaseLabel && !interviewActive && <BuddyDock />}
       </div>
       </PlanFocusProvider>
     </GenerationProvider>

@@ -347,14 +347,15 @@ interface WriteArgs {
   written: StoredAnswer[];
   all: StoredAnswer[];
   loaded: Loaded;
+  lang: Lang;
   guesses?: RoundRow["guesses"];
   hunchStatus?: Array<{ id: string; status: "promoted" | "dismissed" }>;
 }
 
 /** One statement = one transaction: answers, taste/constraint projection, resolved contradictions, round status. */
 async function write(a: WriteArgs): Promise<{ resolved: string[] }> {
-  const before = project(a.loaded.input.answers);
-  const after = project(a.all);
+  const before = project(a.loaded.input.answers, a.lang);
+  const after = project(a.all, a.lang);
   const diff = diffProjection(before, after);
 
   // Contradictions: the newest explicit answer wins. Same text with the opposite polarity is removed;
@@ -366,7 +367,9 @@ async function write(a: WriteArgs): Promise<{ resolved: string[] }> {
   for (const t of a.loaded.tastes) {
     if (t.interviewKey) continue;
     for (const r of diff.upsertTastes) {
-      if (r.text.toLowerCase() === t.text.toLowerCase() && r.polarity !== t.polarity) resolvedIds.add(t.id);
+      if (r.polarity === t.polarity) continue;
+      const text = t.text.toLowerCase();
+      if (r.text.toLowerCase() === text || r.interviewKeywords.toLowerCase() === text) resolvedIds.add(t.id);
     }
     if (t.source === "onboarding_quiz") {
       for (const e of evidenceFromText(t.text, t.polarity, 1)) {
@@ -378,7 +381,7 @@ async function write(a: WriteArgs): Promise<{ resolved: string[] }> {
   }
 
   const db = await getDb();
-  const tasteRows = diff.upsertTastes.map((r) => ({ id: newId(), key: r.key, text: r.text, polarity: r.polarity, weight: r.weight }));
+  const tasteRows = diff.upsertTastes.map((r) => ({ id: newId(), key: r.key, text: r.text, keywords: r.interviewKeywords, polarity: r.polarity, weight: r.weight }));
   const constraintRows = diff.upsertConstraints.map((r) => ({ id: newId(), key: r.key, text: r.text }));
   const answerRows = a.written.map((w) => ({
     question_id: w.questionId,
@@ -403,12 +406,12 @@ async function write(a: WriteArgs): Promise<{ resolved: string[] }> {
      del_t AS (DELETE FROM tastes WHERE user_id = $1 AND source = 'interview' AND interview_key = ANY($4::text[]) AND EXISTS (SELECT 1 FROM ok) RETURNING 1),
      res_t AS (DELETE FROM tastes WHERE user_id = $1 AND id = ANY($5::text[]) AND interview_key IS NULL AND EXISTS (SELECT 1 FROM ok) RETURNING 1),
      ups_t AS (
-       INSERT INTO tastes (id, user_id, participant_id, text, polarity, weight, source, interview_key)
-       SELECT x.id, $1, $6, x.text, x.polarity, x.weight, 'interview', x.key
-       FROM jsonb_to_recordset($7::jsonb) AS x(id text, key text, text text, polarity text, weight double precision)
+       INSERT INTO tastes (id, user_id, participant_id, text, polarity, weight, source, interview_key, interview_keywords)
+       SELECT x.id, $1, $6, x.text, x.polarity, x.weight, 'interview', x.key, x.keywords
+       FROM jsonb_to_recordset($7::jsonb) AS x(id text, key text, text text, keywords text, polarity text, weight double precision)
        WHERE EXISTS (SELECT 1 FROM ok)
        ON CONFLICT (user_id, interview_key) WHERE interview_key IS NOT NULL DO UPDATE
-         SET text = EXCLUDED.text, polarity = EXCLUDED.polarity, weight = EXCLUDED.weight, updated_at = now()
+         SET text = EXCLUDED.text, interview_keywords = EXCLUDED.interview_keywords, polarity = EXCLUDED.polarity, weight = EXCLUDED.weight, updated_at = now()
        RETURNING 1),
      del_c AS (DELETE FROM constraints WHERE user_id = $1 AND source = 'interview' AND interview_key = ANY($8::text[]) AND EXISTS (SELECT 1 FROM ok) RETURNING 1),
      ups_c AS (
@@ -505,7 +508,7 @@ export async function submitAnswers(userId: string, roundId: string, answers: An
       text: round.guess_wording[c.id] ?? guessTemplate(c.id)!.text[round.lang],
       hunchId: c.hunchId,
     }));
-    const { resolved } = await write({ userId, roundId, fromStatus: "open", toStatus: "answered", written, all, loaded, guesses });
+    const { resolved } = await write({ userId, roundId, fromStatus: "open", toStatus: "answered", written, all, loaded, lang: round.lang, guesses });
     const preview = nextPreview(modelAfter, all, round.lang);
     return {
       guesses: guesses.map((g) => ({ id: g.id, text: g.text })),
@@ -549,7 +552,7 @@ export async function submitGuesses(userId: string, roundId: string, taps: Guess
     }
     const loaded = await load(userId);
     const all = replaceAnswers(loaded.input.answers, written);
-    const { resolved } = await write({ userId, roundId, fromStatus: "answered", toStatus: "closed", written, all, loaded, hunchStatus });
+    const { resolved } = await write({ userId, roundId, fromStatus: "answered", toStatus: "closed", written, all, loaded, lang: round.lang, hunchStatus });
     const modelAfter = buildModel({ ...loaded.input, answers: all });
     const preview = nextPreview(modelAfter, all, round.lang);
     return { knowledge: { percent: knowledgePercent(modelAfter), ...preview }, resolved, saved: written.length };

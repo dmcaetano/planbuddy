@@ -1,10 +1,7 @@
-// Interview language: the app is English only, so the interview follows the browser language
-// (English or European Portuguese) and everything else is left as it is.
-export type InterviewLang = "en" | "pt";
+import { appLanguage, type AppLanguage } from "./appLanguage";
 
-export function interviewLang(): InterviewLang {
-  return typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("pt") ? "pt" : "en";
-}
+export type InterviewLang = AppLanguage;
+export const interviewLang = appLanguage;
 
 const STRINGS = {
   title: { en: "Four quick taps", pt: "Quatro toques rápidos" },

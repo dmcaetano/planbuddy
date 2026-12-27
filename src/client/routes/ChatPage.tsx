@@ -1,3 +1,4 @@
+import { appLanguage } from "../lib/appLanguage";
 import { requestNewPlan } from "../lib/newPlan";
 import WebActionProposal, { type WebAction } from "../components/WebActionProposal";
 import { postChat } from "../api/chatStream";
@@ -139,7 +140,7 @@ export default function ChatPage() {
                 {m.role === "assistant" && <ChatSources sources={m.sources} />}
               </div>
             ))}
-            {searching && <div className="chat-bubble chat-bubble--assistant" role="status">{navigator.language.toLowerCase().startsWith("pt") ? "A pesquisar na web…" : "Searching the web…"}</div>}
+            {searching && <div className="chat-bubble chat-bubble--assistant" role="status">{appLanguage() === "pt" ? "A pesquisar na web…" : "Searching the web…"}</div>}
             {webAction && <WebActionProposal key={webAction.id} proposal={webAction.value} onPlanRequest={(scope) => requestNewPlan(scope, false, navigate)} />}
       {proposal && <RelationshipProposalChips key={proposal.id} proposal={proposal.value} />}
             {timeOffProposal && <TimeOffProposalChips key={timeOffProposal.id} proposal={timeOffProposal.value} />}

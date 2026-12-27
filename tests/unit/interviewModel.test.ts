@@ -53,7 +53,7 @@ describe("question bank", () => {
         const proj = project([ans]);
         for (const t of proj.tastes.values()) {
           const [dim, pole] = t.key.split(":");
-          expect(t.text).toBe(poleOf(dim as never, pole === "pos" ? 1 : -1).text);
+          expect(t.interviewKeywords).toBe(poleOf(dim as never, pole === "pos" ? 1 : -1).text);
           expect(t.weight).toBeGreaterThanOrEqual(0.2);
           expect(t.weight).toBeLessThanOrEqual(0.6);
         }

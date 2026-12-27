@@ -74,6 +74,7 @@ export type TastePolarity = "love" | "avoid";
 export type TasteSource = "stated" | "onboarding" | "promoted" | "onboarding_quiz" | "web" | "interview";
 
 export interface Taste {
+  interviewKeywords?: string | null;
   id: Id;
   userId: Id;
   participantId: Id | null;

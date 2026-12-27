@@ -17,7 +17,7 @@ import { radiusForScale } from "@shared/scale";
 
 type Tab = "constraints" | "tastes" | "hunches";
 
-export default function MemoryPage() {
+export default function MemoryPage({ onInterviewChange }: { onInterviewChange: (active: boolean) => void }) {
   const navigate = useNavigate();
   const auth = useAuth();
   const [tab, setTab] = useState<Tab>("constraints");
@@ -29,6 +29,10 @@ export default function MemoryPage() {
   const [loading, setLoading] = useState(true);
   const [interview, setInterview] = useState<{ topic?: string; redo?: boolean } | null>(null);
   const [memoryVersion, setMemoryVersion] = useState(0);
+  useEffect(() => {
+    onInterviewChange(interview !== null);
+    return () => onInterviewChange(false);
+  }, [interview, onInterviewChange]);
   const ivLang = interviewLang();
   const [editingHomeBase, setEditingHomeBase] = useState(false);
   const [editingHunchId, setEditingHunchId] = useState<string | null>(null);

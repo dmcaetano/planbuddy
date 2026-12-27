@@ -7,6 +7,7 @@ interface TasteRow {
   user_id: string;
   participant_id: string | null;
   text: string;
+  interview_keywords: string | null;
   polarity: TastePolarity;
   weight: number;
   source: TasteSource;
@@ -20,6 +21,7 @@ function toDomain(row: TasteRow): Taste {
     userId: row.user_id,
     participantId: row.participant_id,
     text: row.text,
+    interviewKeywords: row.interview_keywords ?? null,
     polarity: row.polarity,
     weight: row.weight,
     source: row.source,
@@ -85,7 +87,9 @@ export async function updateTaste(
   const existing = await getTaste(userId, id);
   if (!existing) return null;
   const { rows } = await db.query<TasteRow>(
-    `UPDATE tastes SET text = $3, participant_id = $4, polarity = $5, weight = $6, updated_at = now()
+    `UPDATE tastes SET text = $3, participant_id = $4, polarity = $5, weight = $6,
+       interview_keywords = CASE WHEN text IS DISTINCT FROM $3 THEN NULL ELSE interview_keywords END,
+       updated_at = now()
      WHERE user_id = $1 AND id = $2
      RETURNING *`,
     [

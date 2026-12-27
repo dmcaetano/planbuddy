@@ -162,6 +162,9 @@ export function runInterview(u: Latent, rounds: number): { answers: StoredAnswer
     questions.push(qs.map((q) => q.id));
     for (const q of qs) answers = [...answers, answerFromOptions(q, simulatedPick(u, q))];
   }
-  const tastes = [...project(answers).tastes.values()].map((t, i) => tasteRow(t.text, t.polarity, t.weight, i));
+  const tastes = [...project(answers).tastes.values()].map((t, i) => ({
+    ...tasteRow(t.text, t.polarity, t.weight, i),
+    interviewKeywords: t.interviewKeywords,
+  }));
   return { answers, tastes, questions };
 }

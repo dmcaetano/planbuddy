@@ -11,7 +11,13 @@ describe("simulation: invented users with known tastes", () => {
       oldHits += expectedHits(engineScores(oldQuizTastes(u.latent)), truth, 3);
       const run = runInterview(u.latent, 2);
       expect(run.questions.flat()).toHaveLength(8);
-      newHits += expectedHits(engineScores(run.tastes), truth, 3);
+      const currentScores = engineScores(run.tastes);
+      const legacyTastes = run.tastes.map(({ interviewKeywords, text, ...taste }) => ({
+        ...taste,
+        text: interviewKeywords ?? text,
+      }));
+      expect(currentScores, u.name).toEqual(engineScores(legacyTastes));
+      newHits += expectedHits(currentScores, truth, 3);
     }
     const oldRate = oldHits / (USERS.length * 3);
     const newRate = newHits / (USERS.length * 3);

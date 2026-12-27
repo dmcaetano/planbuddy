@@ -1,3 +1,4 @@
+import { appLanguage } from "../lib/appLanguage";
 import { useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../state/AuthContext";
@@ -29,7 +30,7 @@ export default function WebActionProposal({ proposal, onPlanRequest }: { proposa
   const [state, setState] = useState<"idle" | "saving" | "done" | "declined" | "failed">("idle");
   const [result, setResult] = useState<{ applied: AppliedChange[]; failed: string[] } | null>(null);
   const auth = useAuth();
-  const pt = navigator.language.toLowerCase().startsWith("pt");
+  const pt = appLanguage() === "pt";
   async function confirm() {
     setState("saving");
     try {

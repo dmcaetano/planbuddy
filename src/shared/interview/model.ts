@@ -21,8 +21,10 @@ import {
   type ConstraintKey,
   type DimensionId,
   type Effect,
+  type Lang,
   type TopicId,
 } from "./dimensions.js";
+import { interviewTasteText } from "./tasteDisplay.js";
 
 // ---- Stored answers (one row per question or guess, replaced when answered again) --------------
 export interface StoredAnswer {
@@ -239,6 +241,7 @@ export interface TasteRow {
   text: string;
   polarity: "love" | "avoid";
   weight: number;
+  interviewKeywords: string;
 }
 export interface ConstraintRow {
   key: ConstraintKey;
@@ -260,7 +263,7 @@ export function weightForNet(absNet: number): number {
  * answer changes only the slots it influenced, and a pole that loses to its opposite is removed
  * (contradictions are resolved, never both kept).
  */
-export function project(answers: StoredAnswer[]): Projection {
+export function project(answers: StoredAnswer[], lang: Lang = "en"): Projection {
   const net: Record<string, number> = {};
   for (const a of answers) for (const e of a.effects) net[e.dim] = (net[e.dim] ?? 0) + e.dir * e.s;
   const tastes = new Map<string, TasteRow>();
@@ -271,7 +274,9 @@ export function project(answers: StoredAnswer[]): Projection {
     const pole = poleOf(id, dir);
     if (!pole.text || !pole.polarity) continue;
     const key = slotKey(id, dir);
-    tastes.set(key, { key, text: pole.text, polarity: pole.polarity, weight: weightForNet(Math.abs(n)) });
+    const supporting = answers.filter((a) => a.effects.some((e) => e.dim === id && e.dir === dir));
+    const sometimes = supporting.length > 0 && supporting.every((a) => a.kind === "g" && a.optionIds.includes("sometimes"));
+    tastes.set(key, { key, text: interviewTasteText(key, lang, sometimes), interviewKeywords: pole.text, polarity: pole.polarity, weight: weightForNet(Math.abs(n)) });
   }
   const constraints = new Map<string, ConstraintRow>();
   for (const a of answers) {
