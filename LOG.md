@@ -1,5 +1,9 @@
 # PlanBuddy — Log
 
+## 2026-12-27 - v1.14.0 (fix): old Argon2id accounts are told the truth at login
+
+Accounts made on the old Node server carry Argon2id hashes, which the Worker cannot verify: the right password was refused as "invalid". A pure-JS check was built and measured on the real Cloudflare Free plan: 7 of 11 runs killed (error 1102), so it was dropped. Such an account now gets "this account needs a new password" in the user's language (`code: needs_new_password`, logged); this tells that one email it has an account, which signup already does with its 409. New hashes are always bcrypt, also on the old server. Diogo's account was moved to bcrypt the same day; one other real account and 23 test accounts still have the old format. Live address in docs, defaults and the wikimedia User-Agent is now https://planbuddy.dmc-apps.workers.dev.
+
 ## 2026-12-26 - v1.13.3 (fix): shorter web answers
 
 Real questions with the real model (4 of 4 answered with sources). One answer went over the 1200 characters the app accepts and cost a second call; web answers are now asked to stay under 900.

@@ -2,7 +2,8 @@ import { Router } from "express";
 import { asyncHandler, validateBody } from "../http.js";
 import { loginSchema, signupSchema, homeBaseSchema, travelPreferencesSchema } from "../../shared/schemas.js";
 import { createUser, getUserByEmail, setHomeBase, setTravelPreferences } from "../users/repo.js";
-import { hashPassword, verifyPassword } from "./passwords.js";
+import { hashPassword, locFromAcceptLanguage, NEEDS_NEW_PASSWORD_MESSAGE } from "./passwords.js";
+import { checkLogin } from "./login.js";
 import { clearSessionCookie, createSession, destroySession, setSessionCookie } from "./session.js";
 import { requireAuth } from "./middleware.js";
 import { authRateLimiter } from "../rateLimit.js";
@@ -41,8 +42,12 @@ authRouter.post(
       res.status(401).json({ error: "Invalid email or password" });
       return;
     }
-    const ok = await verifyPassword(password, existing.passwordHash);
-    if (!ok) {
+    const check = await checkLogin(existing, password);
+    if (check === "needs_new_password") {
+      res.status(401).json({ error: NEEDS_NEW_PASSWORD_MESSAGE[locFromAcceptLanguage(req.headers["accept-language"])], code: "needs_new_password" });
+      return;
+    }
+    if (check !== "ok") {
       res.status(401).json({ error: "Invalid email or password" });
       return;
     }

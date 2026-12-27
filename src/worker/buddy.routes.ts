@@ -41,7 +41,8 @@ import {
   type OmniLink,
 } from "../server/omni/repo.js";
 import { createHubVerifiedUser, getUserByEmail, getUserForConnect } from "../server/users/repo.js";
-import { hashPassword, verifyPassword } from "../server/auth/passwords.js";
+import { hashPassword, NEEDS_NEW_PASSWORD_MESSAGE } from "../server/auth/passwords.js";
+import { checkLogin } from "../server/auth/login.js";
 import { seedOwnerParticipant } from "../server/participants/repo.js";
 import { suggestFor } from "../server/omni/suggest.js";
 import { attachUser, requireAuth, requireSameOrigin } from "./middleware.js";
@@ -300,8 +301,11 @@ buddyRouter.post("/connect", requireConnectSigned, async (c) => {
     if (fails >= LOGIN_MAX_ATTEMPTS) return c.json({ ok: false, reason: "too_many_attempts" }, 429);
     const account = await getUserByEmail(loginEmail);
     const DUMMY_HASH = "$2a$12$Vet7Lv6s9LasKTZcrjHE7O2UTZWgKIUHza46PdT5xCsb9DQqsYiA.";
-    const passOk = await verifyPassword(loginPassword, account?.passwordHash ?? DUMMY_HASH);
-    if (!account || !passOk) {
+    const check = account ? await checkLogin(account, loginPassword) : (await checkLogin({ id: "none", passwordHash: DUMMY_HASH }, loginPassword), "bad" as const);
+    if (account && check === "needs_new_password") {
+      return c.json({ ok: false, reason: "needs_new_password", message: NEEDS_NEW_PASSWORD_MESSAGE[locOf(loginRaw.locale ?? b.locale)] }, 401);
+    }
+    if (!account || check !== "ok") {
       await recordConnectLoginFailure(loginEmail, now, LOGIN_WINDOW_MS);
       return c.json({ ok: false, reason: "bad_login" }, 401);
     }

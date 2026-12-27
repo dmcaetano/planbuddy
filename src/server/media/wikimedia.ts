@@ -78,7 +78,7 @@ async function searchWikimedia(term: string): Promise<PlanImage | null> {
     const response = await fetch(searchUrl, {
       // Photography is optional polish and must never hold the plan hostage.
       signal: AbortSignal.timeout(2500),
-      headers: { "User-Agent": "PlanBuddy/0.1.1 (https://planbuddy.onrender.com)" },
+      headers: { "User-Agent": "PlanBuddy/0.1.1 (https://planbuddy.dmc-apps.workers.dev)" },
     });
     if (!response.ok) throw new Error(`Wikimedia Commons search failed: ${response.status}`);
     const data = (await response.json()) as { query?: { pages?: Record<string, CommonsPage> } };

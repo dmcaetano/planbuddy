@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { loginSchema, signupSchema, homeBaseSchema, travelPreferencesSchema } from "../shared/schemas.js";
 import { createUser, getUserByEmail, setHomeBase, setTravelPreferences } from "../server/users/repo.js";
-import { hashPassword, verifyPassword } from "../server/auth/passwords.js";
+import { hashPassword, locFromAcceptLanguage, NEEDS_NEW_PASSWORD_MESSAGE } from "../server/auth/passwords.js";
+import { checkLogin } from "../server/auth/login.js";
 import { createSession, destroySession, SESSION_COOKIE } from "../server/auth/session.js";
 import { setSignedCookie, clearSignedCookie, readSignedCookie } from "./cookies.js";
 import { requireAuth } from "./middleware.js";
@@ -45,8 +46,11 @@ authRouter.post("/login", authRateLimiter, async (c) => {
   if (!existing) {
     return c.json({ error: "Invalid email or password" }, 401);
   }
-  const ok = await verifyPassword(password, existing.passwordHash);
-  if (!ok) {
+  const check = await checkLogin(existing, password);
+  if (check === "needs_new_password") {
+    return c.json({ error: NEEDS_NEW_PASSWORD_MESSAGE[locFromAcceptLanguage(c.req.header("accept-language"))], code: "needs_new_password" }, 401);
+  }
+  if (check !== "ok") {
     return c.json({ error: "Invalid email or password" }, 401);
   }
   const { token, expiresAt } = await createSession(existing.id);

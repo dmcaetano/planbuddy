@@ -43,7 +43,7 @@ const envSchema = z.object({
   OMNIBUDDY_HUB_URL: z.string().url().optional(),
   // Buddy Contract v1 addendum: used directly as the HMAC key for POST /api/buddy/connect. Absent = connect answers 503.
   OMNI_CONNECT_SECRET: z.string().min(16).optional(),
-  PLANBUDDY_PUBLIC_URL: z.string().url().default("https://planbuddy.onrender.com"),
+  PLANBUDDY_PUBLIC_URL: z.string().url().default("https://planbuddy.dmc-apps.workers.dev"),
   PLANBUDDY_TZ: z.string().default("Europe/Lisbon"),
   // Cloudflare Worker cutover (2026-10): browser page navigations on this
   // Render app are 302'd here instead (see app.ts); /api/* and /healthz

@@ -49,7 +49,7 @@ derived:
     - platform: render
       marker: live URL in STATE.md
       where: .
-      url: https://planbuddy.onrender.com
+      url: https://planbuddy.dmc-apps.workers.dev
   docs:
     STATE.md: true
     DESCRIPTION.md: true
@@ -59,7 +59,7 @@ derived:
     AGENTS.md: true
     PROGRESS.md: true
   live_urls:
-  - https://planbuddy.onrender.com
+  - https://planbuddy.dmc-apps.workers.dev
 # ---------------------------------------------------------------------------
 # declared: maintained by a human or an agent. The generator PRESERVES this
 # block verbatim and never invents values for it.

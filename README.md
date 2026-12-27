@@ -2,7 +2,7 @@
 
 One confident, personalized plan for a day off, weekend, getaway, or vacation.
 
-- Live app: https://planbuddy.onrender.com
+- Live app: https://planbuddy.dmc-apps.workers.dev
 - Product contract: [PRODUCT-CONTRACT.md](./PRODUCT-CONTRACT.md)
 - Architecture and behavior: [DESCRIPTION.md](./DESCRIPTION.md)
 - QA evidence: [QA-REPORT.md](./QA-REPORT.md)

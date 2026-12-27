@@ -25,7 +25,8 @@ import {
   type OmniLink,
 } from "./repo.js";
 import { createHubVerifiedUser, getUserByEmail, getUserForConnect } from "../users/repo.js";
-import { hashPassword, verifyPassword } from "../auth/passwords.js";
+import { hashPassword, NEEDS_NEW_PASSWORD_MESSAGE } from "../auth/passwords.js";
+import { checkLogin } from "../auth/login.js";
 import { seedOwnerParticipant } from "../participants/repo.js";
 import { suggestFor } from "./suggest.js";
 
@@ -349,8 +350,12 @@ buddyRouter.post(
       // a dummy hash is verified even when the account does not exist, so a missing account and a wrong
       // password take the same amount of time and never let a caller tell them apart
       const DUMMY_HASH = "$2a$12$Vet7Lv6s9LasKTZcrjHE7O2UTZWgKIUHza46PdT5xCsb9DQqsYiA.";
-      const passOk = await verifyPassword(loginPassword, account?.passwordHash ?? DUMMY_HASH);
-      if (!account || !passOk) {
+      const check = account ? await checkLogin(account, loginPassword) : (await checkLogin({ id: "none", passwordHash: DUMMY_HASH }, loginPassword), "bad" as const);
+      if (account && check === "needs_new_password") {
+        res.status(401).json({ ok: false, reason: "needs_new_password", message: NEEDS_NEW_PASSWORD_MESSAGE[(loginRaw as { locale?: unknown }).locale === "pt-PT" ? "pt-PT" : "en"] });
+        return;
+      }
+      if (!account || check !== "ok") {
         await recordConnectLoginFailure(loginEmail, now, LOGIN_WINDOW_MS);
         res.status(401).json({ ok: false, reason: "bad_login" });
         return;

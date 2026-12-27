@@ -1,6 +1,6 @@
 // Reads real production proposals as the canary account. Usage: node scripts/live-read.mjs "<localDateTime>" [anotherCount]
 import fs from "node:fs";
-const BASE = process.env.PB_BASE || "https://planbuddy.onrender.com";
+const BASE = process.env.PB_BASE || "https://planbuddy.dmc-apps.workers.dev";
 const creds = fs.readFileSync("../API Keys/PlanBuddy canary account.txt", "utf8");
 const email = /email=(.*)/.exec(creds)[1].trim();
 const password = /password=(.*)/.exec(creds)[1].trim();

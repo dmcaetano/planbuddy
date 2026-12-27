@@ -28,7 +28,7 @@ git -C . fetch origin && git -C . rev-list --left-right --count HEAD...@{upstrea
 - **Version:** 1.1.5 (from `package.json`)
 - **Stack:** node
 - **Deploys via:** render
-- **URL (claimed in STATE.md, not verified):** https://planbuddy.onrender.com
+- **URL (claimed in STATE.md, not verified):** https://planbuddy.dmc-apps.workers.dev
 
 ### What the SDLC class means here
 
