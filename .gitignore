@@ -20,3 +20,6 @@ Thumbs.db
 .coflow-sessions.json
 .coflow-sessions.json.tmp
 .coflow-commit.lock
+
+# Interview browser run screenshots (e2e/interview-browser.mjs)
+output/interview/

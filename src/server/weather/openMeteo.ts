@@ -147,3 +147,31 @@ function timeOnly(value: string | undefined): string | null {
   const time = value?.split("T")[1];
   return time ? time.slice(0, 5) : null;
 }
+
+const REVERSE_URL = "https://api.bigdatacloud.net/data/reverse-geocode-client";
+
+/**
+ * Names the place at a point ("Use my location" in onboarding). Free, keyless service; only the rounded
+ * coordinates leave the server. Falls back to a plain coordinate label so a failure never blocks onboarding.
+ */
+export async function reverseGeocode(lat: number, lng: number): Promise<GeocodeResult> {
+  const rLat = Math.round(lat * 100) / 100;
+  const rLng = Math.round(lng * 100) / 100;
+  const fallback: GeocodeResult = { label: `My location (${rLat.toFixed(2)}, ${rLng.toFixed(2)})`, lat: rLat, lng: rLng, country: null };
+  if (isTest) return fallback;
+  try {
+    const url = new URL(REVERSE_URL);
+    url.searchParams.set("latitude", String(rLat));
+    url.searchParams.set("longitude", String(rLng));
+    url.searchParams.set("localityLanguage", "en");
+    const res = await fetch(url, { signal: withTimeout(2500) });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as { city?: string; locality?: string; principalSubdivision?: string; countryName?: string };
+    const name = data.city || data.locality;
+    if (!name) return fallback;
+    return { label: [name, data.principalSubdivision && data.principalSubdivision !== name ? data.principalSubdivision : null, data.countryName].filter(Boolean).join(", "), lat: rLat, lng: rLng, country: data.countryName ?? null };
+  } catch (err) {
+    logger.warn("Reverse geocoding failed", { error: String(err).slice(0, 120) });
+    return fallback;
+  }
+}

@@ -60,9 +60,9 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
-        {user.homeBaseLabel && <NavBar />}
+        {user.homeBaseLabel && location.pathname !== "/onboarding" && <NavBar />}
         <GenerationBanner />
-        {user.homeBaseLabel && <BuddyDock />}
+        {user.homeBaseLabel && location.pathname !== "/onboarding" && <BuddyDock />}
       </div>
       </PlanFocusProvider>
     </GenerationProvider>

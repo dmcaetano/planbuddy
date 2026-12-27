@@ -19,12 +19,9 @@ test("signup -> generate -> Love -> Buddy edit -> share -> dislike -> lock -> fe
   const cityOption = page.getByRole("button", { name: /Lisbon/i }).first();
   await expect(cityOption).toBeVisible({ timeout: 10000 });
   await cityOption.click();
-  await expect(page.getByText("Who's usually along?")).toBeVisible();
-  await page.getByRole("button", { name: "Continue" }).click();
-
-  // Optional taste-quiz step: skip it in the happy path (the quiz has its own coverage).
-  await expect(page.getByText("Build your fun profile")).toBeVisible();
-  await page.getByRole("button", { name: "Skip" }).click();
+  // The adaptive interview (Worker build) or, on the Express build without it, straight to Home: skip when offered.
+  const skip = page.getByRole("button", { name: "Skip" });
+  if (await skip.isVisible({ timeout: 3000 }).catch(() => false)) await skip.click();
 
   // Finishing onboarding lands on Home, which starts its own proposal; let that settle before leaving.
   await expect(page.getByRole("button", { name: /Lock it/i })).toBeVisible({ timeout: 30000 });

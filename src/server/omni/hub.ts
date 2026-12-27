@@ -158,7 +158,7 @@ export async function buildPushItems(userId: string): Promise<PushItem[]> {
     if (t.participantId && !mine.has(t.participantId)) continue; // other people's tastes are not the user's to share
     if (t.text.startsWith(WANTS_PREFIX)) continue; // came from the hub: never echo it back
     const health = HEALTH_RE.test(t.text);
-    const form = t.source === "onboarding" || t.source === "onboarding_quiz";
+    const form = t.source === "onboarding" || t.source === "onboarding_quiz" || t.source === "interview";
     items.push({
       origin_item_id: `taste:${t.id}`,
       text: t.text.slice(0, 500),
@@ -178,7 +178,7 @@ export async function buildPushItems(userId: string): Promise<PushItem[]> {
       text: c.text.slice(0, 500),
       kind: "fact",
       status: c.sourceQuote ? "fact" : "hypothesis",
-      source: c.source === "onboarding_quiz" ? "form" : "chat",
+      source: c.source === "onboarding_quiz" || c.source === "interview" ? "form" : "chat",
       quote: c.sourceQuote,
       sentiment: "negative",
       sensitivity: "safety",

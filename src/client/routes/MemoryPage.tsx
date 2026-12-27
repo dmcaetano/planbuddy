@@ -6,7 +6,9 @@ import CitySearch from "../components/CitySearch";
 import { Link, useNavigate } from "react-router-dom";
 import { Users } from "lucide-react";
 import { SkeletonList } from "../components/Skeleton";
-import TasteQuiz from "../components/TasteQuiz";
+import Interview from "../components/Interview";
+import InterviewsSection from "../components/InterviewsSection";
+import { interviewLang, tr } from "../lib/interviewText";
 import { useAuth } from "../state/AuthContext";
 import RelationshipEditor from "../components/RelationshipEditor";
 import TimeOffSection from "../components/TimeOffSection";
@@ -25,7 +27,9 @@ export default function MemoryPage() {
   const [hunches, setHunches] = useState<Hunch[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showQuiz, setShowQuiz] = useState(false);
+  const [interview, setInterview] = useState<{ topic?: string; redo?: boolean } | null>(null);
+  const [memoryVersion, setMemoryVersion] = useState(0);
+  const ivLang = interviewLang();
   const [editingHomeBase, setEditingHomeBase] = useState(false);
   const [editingHunchId, setEditingHunchId] = useState<string | null>(null);
   const [hunchDraft, setHunchDraft] = useState({ text: "", polarity: "love" as "love" | "avoid", participantId: "" });
@@ -171,19 +175,16 @@ export default function MemoryPage() {
 
   return (
     <div className="stack">
-      {!showQuiz && <div>
+      {!interview && <div>
         <div className="eyebrow">Memory</div>
         <h1>What PlanBuddy knows</h1>
         <div className="row-gap mb-2">
           <Link to="/friends" className="btn btn-ghost btn-sm"><Users size={16} /> Friends & invites</Link>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowQuiz(true)}>
-            <Sparkles size={16} /> Fun profile quiz
-          </button>
         </div>
         <p>Every constraint, taste, and hunch is visible and editable — nothing learns silently.</p>
       </div>}
 
-      {!showQuiz && <div className="card home-base-card">
+      {!interview && <div className="card home-base-card">
         <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <div className="eyebrow">Home base</div>
@@ -214,28 +215,32 @@ export default function MemoryPage() {
         )}
       </div>}
 
-      {!showQuiz && auth.user?.homeBaseLabel && <TravelDistanceCard />}
+      {!interview && auth.user?.homeBaseLabel && <TravelDistanceCard />}
+
+      {!interview && <InterviewsSection version={memoryVersion} onStart={(opts) => { setInterview(opts); window.scrollTo({ top: 0 }); }} />}
 
       {error && <div className="error-banner">{error}</div>}
 
-      {showQuiz && (
-        <TasteQuiz
-          intro="Retaking replaces your previous fun-profile answers — nothing else is touched."
-          onSkip={() => setShowQuiz(false)}
-          primaryActionLabel="See them below"
-          onPrimaryAction={() => {
-            setShowQuiz(false);
+      {interview && (
+        <Interview
+          mode="memory"
+          topic={interview.topic}
+          redo={interview.redo}
+          onBack={() => {
+            setInterview(null);
             setTab("tastes");
             loadAll().catch((err) => setError(err instanceof ApiError ? err.message : "Couldn't refresh Memory."));
+            setMemoryVersion((v) => v + 1);
           }}
-          secondaryActionLabel="Plan a day"
-          onSecondaryAction={() => navigate("/plan")}
+          onChanged={() => {
+            loadAll().catch(() => undefined);
+          }}
         />
       )}
 
-      {!showQuiz && loading ? (
+      {!interview && loading ? (
         <SkeletonList rows={3} lines={2} label="Loading memory" />
-      ) : !showQuiz && (
+      ) : !interview && (
         <>
       <div className="card people-card">
         <div className="eyebrow">People &amp; pets</div>
@@ -316,6 +321,7 @@ export default function MemoryPage() {
                       </span>
                     )}
                     <span className="badge badge-sky">{participantName(c.participantId)}</span>
+                    {c.source === "interview" && <span className="iv-badge">{tr("fromInterview", ivLang)}</span>}
                   </div>
                   <strong>{c.text}</strong>
                   {c.sourceQuote && <p className="muted">Source quote: "{c.sourceQuote}"</p>}
@@ -372,7 +378,7 @@ export default function MemoryPage() {
                       {t.polarity === "love" ? "Loves" : "Avoids"}
                     </span>
                     <span className="badge badge-sky">{participantName(t.participantId)}</span>
-                    <span className="muted">{t.source}</span>
+                    {t.source === "interview" ? <span className="iv-badge">{tr("fromInterview", ivLang)}</span> : <span className="muted">{t.source}</span>}
                   </div>
                   <strong>{t.text}</strong>
                 </div>

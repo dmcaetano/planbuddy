@@ -576,3 +576,11 @@ failures.
 
 ## 2026-10-07 v1.8.0 Batman
 - Buddy Contract v1 addendum: POST /api/buddy/connect (HMAC key = OMNI_CONNECT_SECRET, replay + skew + throttle, hub-verified accounts only, existing unverified account => manual_required). Migration 0016 adds users.hub_verified. 7 tests, signature check mutation-tested.
+
+## 2026-12-27 — Adaptive interview (replaces the fixed 10-question quiz; version not bumped, caller does it)
+
+- Shared model in `src/shared/interview/` (16 dimensions with belief + confidence, 47-question bilingual bank, selector by expected information, guess templates, projection of answers into Memory rows, AI-wording validator). Server: `src/server/interview/service.ts`, `src/server/ai/interview.ts`, `src/worker/interview.routes.ts`, migration `0022_interviews.sql` (`interview_rounds`, `interview_answers`, `interview_key` + source `interview` on tastes/constraints). Client: `Interview.tsx`, `InterviewsSection.tsx`, new onboarding, Memory "Interviews". `TasteQuiz.tsx` removed; `POST /tastes/quiz` kept for old clients/tests.
+- Rows are a projection of the stored answers: a changed answer touches only its own slots, opposite poles never coexist, old `onboarding_quiz` rows count as knowledge and are removed only when the person now contradicts them.
+- Simulation (9 invented users, real `scoring.ts`): top-3 overlap with true day types 0.704 for 2 rounds (8 questions) vs 0.528 for the old 10-question quiz.
+- Found by the browser run: prefetching the next round expired the pending guesses round (409). Fixed (only open rounds are expired) and guarded by a test.
+- Onboarding no longer shows the bottom nav/Buddy dock; "who's along" with names lives in Memory (People & pets).

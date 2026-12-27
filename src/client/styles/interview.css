@@ -1,0 +1,240 @@
+/* Adaptive interview: rounds of four tappable questions on one screen. Phone first (375px):
+   chips and buttons are at least 44px tall, text at least 16px, nothing scrolls sideways. */
+
+.iv-card {
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  background: var(--paper-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.iv-page { padding: 0; align-items: flex-start; }
+
+.iv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.iv-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  margin-left: calc(var(--space-2) * -1);
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.iv-link:focus-visible,
+.iv-chip:focus-visible,
+.iv-btn:focus-visible {
+  outline: 2px solid var(--clay);
+  outline-offset: 2px;
+}
+
+.iv-head { display: flex; flex-direction: column; gap: var(--space-1); }
+.iv-eyebrow {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--clay);
+}
+.iv-title {
+  margin: 0;
+  font-size: 1.45rem;
+  line-height: 1.2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  outline: none;
+}
+.iv-intro, .iv-notice { margin: 0; color: var(--ink-soft); font-size: 1rem; line-height: 1.4; }
+.iv-notice { background: var(--honey-soft); border-radius: 10px; padding: var(--space-2) var(--space-3); color: var(--ink); }
+
+.iv-questions { display: flex; flex-direction: column; gap: var(--space-5); }
+.iv-q { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.iv-q__prompt {
+  padding: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 600;
+  line-height: 1.25;
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+.iv-q__n {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--clay-soft);
+  color: var(--clay);
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.iv-q__hint { margin: 0; font-size: 1rem; color: var(--ink-soft); }
+
+.iv-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.iv-chips--list { grid-template-columns: minmax(0, 1fr); }
+
+.iv-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 48px;
+  padding: var(--space-2) 6px;
+  border-radius: 14px;
+  border: 1.5px solid var(--hairline-strong);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.iv-chips--list .iv-chip { justify-content: flex-start; text-align: left; }
+.iv-chip:hover { border-color: var(--clay); }
+.iv-chip--on { background: var(--clay-soft); border-color: var(--clay); color: var(--clay); }
+.iv-chip--any { grid-column: 1 / -1; min-height: 44px; border-style: dashed; color: var(--ink-soft); font-weight: 500; }
+.iv-chip--any.iv-chip--on { color: var(--clay); font-weight: 600; }
+.iv-chip svg { flex: none; }
+
+/* Sticky action bar so the button is always in reach on a long round */
+.iv-bar-sticky {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 calc(var(--space-4) * -1) calc(var(--space-4) * -1);
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--safe-bottom));
+  background: var(--paper-raised);
+  border-top: 1px solid var(--hairline);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+}
+.iv-count { color: var(--ink-soft); font-size: 1rem; }
+
+.iv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-pill);
+  border: 1.5px solid transparent;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.iv-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.iv-btn--primary { background: var(--clay); color: #fff8f2; }
+.iv-btn--secondary { background: var(--pine-soft); color: var(--pine); border-color: var(--pine); }
+
+.iv-guesses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.iv-guess { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--hairline); border-radius: 14px; background: var(--paper); }
+.iv-guess__text { margin: 0; color: var(--ink); font-family: var(--font-display); font-size: 1.1rem; line-height: 1.3; }
+.iv-guess__btns { display: grid; grid-template-columns: 1fr 1.5fr 1fr; gap: var(--space-2); }
+.iv-guess__btns .iv-chip { overflow-wrap: normal; word-break: normal; }
+.iv-guess__btns .iv-chip svg { display: none; }
+.iv-guess__btns .iv-chip { padding: var(--space-2); min-height: 48px; }
+.iv-chip--yes.iv-chip--on { background: var(--pine-soft); border-color: var(--pine); color: var(--pine); }
+.iv-chip--no.iv-chip--on { background: var(--clay-soft); border-color: var(--clay); color: var(--clay); }
+.iv-chip--sometimes.iv-chip--on { background: var(--honey-soft); border-color: var(--honey); color: var(--ink); }
+
+.iv-know { display: flex; flex-direction: column; gap: var(--space-1); }
+.iv-know__row { display: flex; justify-content: space-between; align-items: baseline; font-size: 1rem; }
+.iv-know__next { margin: 0; font-size: 1rem; color: var(--ink-soft); }
+.iv-bar { height: 10px; border-radius: 999px; background: var(--hairline); overflow: hidden; }
+.iv-bar__fill { height: 100%; border-radius: 999px; background: var(--pine); transition: width 0.4s ease; }
+
+.iv-actions { display: flex; flex-direction: column; gap: var(--space-2); }
+.iv-actions .iv-btn { width: 100%; }
+
+.iv-skeleton { display: flex; flex-direction: column; gap: var(--space-3); }
+.iv-skeleton__q { height: 84px; border-radius: 14px; background: linear-gradient(90deg, var(--hairline), transparent, var(--hairline)); background-size: 200% 100%; animation: iv-shimmer 1.4s linear infinite; }
+@keyframes iv-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* Memory > Interviews section */
+.iv-section { display: flex; flex-direction: column; gap: var(--space-3); }
+.iv-section__intro { margin: 0; color: var(--ink-soft); font-size: 1rem; }
+.iv-topics { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--space-2); }
+.iv-topic {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-height: 44px;
+  padding: var(--space-3);
+  text-align: left;
+  background: var(--paper);
+  border: 1.5px solid var(--hairline-strong);
+  border-radius: 14px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.iv-topic:hover { border-color: var(--clay); }
+.iv-topic:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+.iv-topic__name { font-weight: 700; }
+.iv-topic__meta { font-size: 0.9rem; color: var(--ink-soft); }
+
+.iv-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--plum-soft);
+  color: var(--plum);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.iv-gps { margin-top: var(--space-3); }
+
+@media (min-width: 640px) {
+  .iv-card { padding: var(--space-5); gap: var(--space-5); }
+  .iv-bar-sticky { margin: 0 calc(var(--space-5) * -1) calc(var(--space-5) * -1); padding: var(--space-3) var(--space-5); }
+  .iv-chips { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .iv-chips--list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .iv-actions { flex-direction: row; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iv-chip, .iv-bar__fill { transition: none; }
+  .iv-skeleton__q { animation: none; }
+}

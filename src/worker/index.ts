@@ -5,6 +5,7 @@ import { authRouter } from "./auth.routes.js";
 import { participantsRouter } from "./participants.routes.js";
 import { constraintsRouter } from "./constraints.routes.js";
 import { tastesRouter } from "./tastes.routes.js";
+import { interviewRouter } from "./interview.routes.js";
 import { hunchesRouter } from "./hunches.routes.js";
 import { weatherRouter } from "./weather.routes.js";
 import { friendsRouter } from "./friends.routes.js";
@@ -74,7 +75,7 @@ async function syncAfterMutation(c: import("hono").Context, next: import("hono")
     if (user) c.executionCtx?.waitUntil(syncToHub(user.id));
   }
 }
-for (const base of ["/api/tastes", "/api/constraints", "/api/hunches", "/api/chat", "/api/participants"]) {
+for (const base of ["/api/tastes", "/api/interview", "/api/constraints", "/api/hunches", "/api/chat", "/api/participants"]) {
   app.use(base, syncAfterMutation);
   app.use(`${base}/*`, syncAfterMutation);
 }
@@ -83,6 +84,7 @@ app.route("/api/auth", authRouter);
 app.route("/api/participants", participantsRouter);
 app.route("/api/constraints", constraintsRouter);
 app.route("/api/tastes", tastesRouter);
+app.route("/api/interview", interviewRouter);
 app.route("/api/hunches", hunchesRouter);
 app.route("/api/weather", weatherRouter);
 app.route("/api/plan-jobs", planJobsRouter);

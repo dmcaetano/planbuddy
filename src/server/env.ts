@@ -11,6 +11,7 @@ const envSchema = z.object({
   PLANBUDDY_DATA_DIR: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_API_KEY_FILE: z.string().optional(),
+  INTERVIEW_ENABLED: z.string().default("true").transform((value) => value.toLowerCase() !== "false"),
   WEB_SEARCH_ENABLED: z.string().default("true").transform((value) => value.toLowerCase() !== "false"),
   MODEL_ID: z.string().default("deepseek/deepseek-v4-flash"),
   // Plan generation is latency-sensitive and can use a smaller structured
